@@ -50,6 +50,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Fixed
 
+- Fixed streamed and local videos playing without audio in Kevin's media player when the iPhone Silent switch is on by acquiring a `.playback` / `.moviePlayback` `AVAudioSession` lease through `AppAudioSessionCoordinator` for the player's lifetime (`HostFileMediaPlayerRepresentable`, `AppAudioSessionCoordinator`).
 - Fixed Chat refusing to submit a reply with `"The Agent is waiting for an answer. Answer it first."` when Host Helper marked an agent `.blocked` for a prose `k: "ask"` turn summary while the live Antigravity CLI or Claude Code screen already showed an open input box with no interactive dialog (`BlockedCardStore.screenProvedLiveComposer`, `ChatDeliveryPolicy`).
 - Polished the Host connection issue sheet (`HostConnectionDetailView`, `ConsoleSheetPresentation`) with a content-fitted compact detent, grouped status card with `Attempt N` badge, humanized `SSHError` messages instead of raw enum names like `connectionFailed`, and a full-width prominent `Retry Now` over an equal-width bordered `Stop Connecting` / `Acknowledge` row.
 - Fixed relative Chat file and image links (bare filenames like `poster.png` and sibling-repo paths like `sibling-repo/README.md`) reporting "not on the Host" when the file lives in a sibling repository or directory already referenced in the session (`AgentChatStore.resolveHostPath`).

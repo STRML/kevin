@@ -196,6 +196,12 @@ struct HostFileMediaPlayerRepresentable: UIViewControllerRepresentable {
         private(set) var statusObservation: NSKeyValueObservation?
         private(set) var stream: HostFileMediaStream?
         private(set) var onFailure: (@MainActor @Sendable ((any Error)?) -> Void)?
+        private let audioSession: AppAudioSessionCoordinator
+        private var holdsAudioLease = false
+
+        init(audioSession: AppAudioSessionCoordinator = .shared) {
+            self.audioSession = audioSession
+        }
 
         func configure(
             controller: AVPlayerViewController,
@@ -203,14 +209,17 @@ struct HostFileMediaPlayerRepresentable: UIViewControllerRepresentable {
             onFailure: @escaping @MainActor @Sendable ((any Error)?) -> Void
         ) {
             self.onFailure = onFailure
+            acquirePlaybackAudioSession()
             switch source {
             case .url(let url):
                 let player = AVPlayer(url: url)
+                player.isMuted = false
                 controller.player = player
                 player.play()
             case .stream(let stream):
                 self.stream = stream
                 guard let asset = stream.makeAsset() else {
+                    releasePlaybackAudioSession()
                     onFailure(HostFileCopy.Failure.missing)
                     return
                 }
@@ -223,6 +232,7 @@ struct HostFileMediaPlayerRepresentable: UIViewControllerRepresentable {
                     }
                 }
                 let player = AVPlayer(playerItem: item)
+                player.isMuted = false
                 controller.player = player
                 player.play()
             }
@@ -237,6 +247,32 @@ struct HostFileMediaPlayerRepresentable: UIViewControllerRepresentable {
             controller.player = nil
             stream?.stop()
             stream = nil
+            releasePlaybackAudioSession()
+        }
+
+        private func acquirePlaybackAudioSession() {
+            do {
+                try audioSession.acquire(
+                    owner: .mediaPlayer,
+                    configuration: AppAudioLeaseConfiguration(
+                        category: .playback,
+                        mode: .moviePlayback,
+                        options: [],
+                        preferBuiltInMicrophone: false,
+                        allowHapticsDuringRecording: false,
+                        wantsExclusiveCapture: false))
+                holdsAudioLease = true
+            } catch {
+                AppLog.event(
+                    .warn, .app, "Failed to activate playback audio session for media player",
+                    fields: ["error": "\(error)"])
+            }
+        }
+
+        private func releasePlaybackAudioSession() {
+            guard holdsAudioLease else { return }
+            holdsAudioLease = false
+            audioSession.release(owner: .mediaPlayer)
         }
     }
 }

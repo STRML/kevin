@@ -5,6 +5,7 @@ import Foundation
 enum AppAudioOwner: String, Hashable, Sendable {
     case composerVoiceInput
     case coordinatorVoice
+    case mediaPlayer
 }
 
 /// Configuration requested by an active `AppAudioOwner`.
@@ -48,11 +49,13 @@ final class SystemAppAudioSessionBackend: AppAudioSessionBackend {
     func applyConfiguration(_ config: AppAudioLeaseConfiguration) throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(config.category, mode: config.mode, options: config.options)
-        try? session.setPreferredInput(
-            config.preferBuiltInMicrophone
-                ? session.availableInputs?.first { $0.portType == .builtInMic }
-                : nil)
-        try? session.setAllowHapticsAndSystemSoundsDuringRecording(config.allowHapticsDuringRecording)
+        if config.category == .playAndRecord || config.category == .record {
+            try? session.setPreferredInput(
+                config.preferBuiltInMicrophone
+                    ? session.availableInputs?.first { $0.portType == .builtInMic }
+                    : nil)
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(config.allowHapticsDuringRecording)
+        }
     }
 
     func setActive(_ active: Bool, notifyOthers: Bool) throws {
@@ -155,8 +158,9 @@ final class AppAudioSessionCoordinator {
     }
 
     private func reconcileAndActivate(preferredOwner: AppAudioOwner?) throws {
-        let primaryOwner = preferredOwner.flatMap { leases[$0] != nil ? $0 : nil }
-            ?? activeCaptureOwner.flatMap { leases[$0] != nil ? $0 : nil }
+        let captureOwner = activeCaptureOwner.flatMap { leases[$0] != nil ? $0 : nil }
+        let primaryOwner = captureOwner
+            ?? preferredOwner.flatMap { leases[$0] != nil ? $0 : nil }
             ?? leases.keys.sorted(by: { $0.rawValue < $1.rawValue }).first
         guard let primaryOwner, let entry = leases[primaryOwner] else { return }
         try backend.applyConfiguration(entry.config)

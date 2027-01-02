@@ -1,3 +1,5 @@
+import AVFoundation
+import AVKit
 import Foundation
 import os
 import Testing
@@ -221,5 +223,72 @@ struct Phase4IntegrationBugFixTests {
         #expect(ChatFileCompletion.insertionText(for: "my folder/file.swift") == "@\"my folder/file.swift\" ")
         #expect(ChatFileCompletion.insertionText(for: "bad\n\"path\u{1b}.swift") == "@badpath.swift ")
         #expect(ChatFileCompletion.insertionText(for: "\n\u{07}\"") == "")
+    }
+
+    // MARK: - Bug 3: Media player activates .playback audio session
+
+    @MainActor
+    private final class MockAudioBackend: AppAudioSessionBackend {
+        var applied: [AppAudioLeaseConfiguration] = []
+        var activeStates: [(active: Bool, notifyOthers: Bool)] = []
+
+        func applyConfiguration(_ config: AppAudioLeaseConfiguration) throws {
+            applied.append(config)
+        }
+
+        func setActive(_ active: Bool, notifyOthers: Bool) throws {
+            activeStates.append((active, notifyOthers))
+        }
+    }
+
+    @Test func mediaPlayerAcquiresPlaybackAudioSessionAndReleasesOnTeardown() {
+        let backend = MockAudioBackend()
+        let audioCoordinator = AppAudioSessionCoordinator(backend: backend)
+        let playerCoordinator = HostFileMediaPlayerRepresentable.Coordinator(audioSession: audioCoordinator)
+        let controller = AVPlayerViewController()
+        let url = URL(fileURLWithPath: "/var/empty/sample.mp4")
+
+        playerCoordinator.configure(controller: controller, source: .url(url), onFailure: { _ in })
+
+        #expect(audioCoordinator.activeOwners == [.mediaPlayer])
+        #expect(audioCoordinator.isSessionActive)
+        #expect(backend.applied.last?.category == .playback)
+        #expect(backend.applied.last?.mode == .moviePlayback)
+        #expect(controller.player?.isMuted == false)
+
+        playerCoordinator.teardown(controller: controller)
+
+        #expect(audioCoordinator.activeOwners.isEmpty)
+        #expect(!audioCoordinator.isSessionActive)
+        #expect(backend.activeStates.last?.active == false)
+    }
+
+    @Test func mediaPlayerDoesNotPreemptActiveMicrophoneCaptureLease() throws {
+        let backend = MockAudioBackend()
+        let audioCoordinator = AppAudioSessionCoordinator(backend: backend)
+        let captureConfig = AppAudioLeaseConfiguration(
+            category: .playAndRecord,
+            mode: .voiceChat,
+            options: [.defaultToSpeaker],
+            wantsExclusiveCapture: true)
+        try audioCoordinator.acquire(owner: .coordinatorVoice, configuration: captureConfig)
+
+        let playerCoordinator = HostFileMediaPlayerRepresentable.Coordinator(audioSession: audioCoordinator)
+        let controller = AVPlayerViewController()
+        playerCoordinator.configure(
+            controller: controller,
+            source: .url(URL(fileURLWithPath: "/var/empty/sample.mp4")),
+            onFailure: { _ in })
+
+        #expect(audioCoordinator.activeOwners == [.coordinatorVoice, .mediaPlayer])
+        #expect(audioCoordinator.activeCaptureOwner == .coordinatorVoice)
+        #expect(backend.applied.last?.category == .playAndRecord)
+
+        audioCoordinator.release(owner: .coordinatorVoice)
+        #expect(audioCoordinator.activeOwners == [.mediaPlayer])
+        #expect(backend.applied.last?.category == .playback)
+
+        playerCoordinator.teardown(controller: controller)
+        #expect(audioCoordinator.activeOwners.isEmpty)
     }
 }
