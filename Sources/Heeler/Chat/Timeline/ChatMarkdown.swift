@@ -113,7 +113,6 @@ struct ChatMarkdownBlock: Sendable, Equatable {
     let content: AttributedString
     let hasImageLinks: Bool
     let hasFileLinks: Bool
-    let hasStrongOrCode: Bool
     let hasAnyInlineIntent: Bool
     let hasAnyLinks: Bool
     /// The block as plain text, for Select Text and VoiceOver. A list item
@@ -143,7 +142,6 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         self.content = content
         var sawImage = false
         var sawFile = false
-        var sawStrongOrCode = false
         var sawAnyInlineIntent = false
         var sawWebLink = false
         for run in content.runs {
@@ -153,19 +151,11 @@ struct ChatMarkdownBlock: Sendable, Equatable {
             if !sawAnyInlineIntent, run[ChatMathScriptAttribute.self] != nil {
                 sawAnyInlineIntent = true
             }
-            if let intent = run.inlinePresentationIntent, !intent.isEmpty {
-                sawAnyInlineIntent = true
-                if !sawStrongOrCode,
-                    intent.contains(.stronglyEmphasized) || intent.contains(.code)
-                {
-                    sawStrongOrCode = true
-                }
-            }
-            if sawImage && sawFile && sawStrongOrCode && sawAnyInlineIntent && sawWebLink { break }
+            if let intent = run.inlinePresentationIntent, !intent.isEmpty { sawAnyInlineIntent = true }
+            if sawImage && sawFile && sawAnyInlineIntent && sawWebLink { break }
         }
         self.hasImageLinks = sawImage
         self.hasFileLinks = sawFile
-        self.hasStrongOrCode = sawStrongOrCode
         self.hasAnyInlineIntent = sawAnyInlineIntent
         self.hasAnyLinks = sawImage || sawFile || sawWebLink || (table?.hasAnyLinks ?? false)
         self.text = text
