@@ -74,7 +74,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         controller.view.accessibilityElementsHidden = hidesFromAccessibility
         if timelineModel == nil, let state {
             // A cell resized inside SwiftUI's update keeps drawing its old content.
-            Task { [weak controller] in controller?.apply(state) }
+            Task { [weak controller] in controller?.applyUnlessOutdated(state) }
         }
         let coordinator = context.coordinator
         if coordinator.followRequest != followRequest {

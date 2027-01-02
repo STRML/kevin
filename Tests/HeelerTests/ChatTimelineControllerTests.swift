@@ -399,6 +399,41 @@ struct ChatMarkdownRowTests {
         #expect(height(of: cell) > before * 1.3)
     }
 
+    /// Inline code and tables take their colors from the theme; the system's draws code in the color of a link.
+    @Test func aRowDrawsInChatsThemeAndFollowsAChangeOfAppearance() throws {
+        func document(in view: UIView) -> ChatMarkdownDocumentUIView? {
+            (view as? ChatMarkdownDocumentUIView) ?? view.subviews.lazy.compactMap { document(in: $0) }.first
+        }
+        let row = Self.row()
+        guard case .assistant(_, let blocks) = row.content else { throw CancellationError() }
+        let paragraph = try #require(blocks.first { $0.hasAnyInlineIntent })
+        let (cell, window) = try mounted(
+            ChatMarkdownRowConfiguration(row: row, actions: Self.actions()), width: 390,
+            traits: { $0.traitOverrides[ChatReadingTrait.self] = .proportional })
+        defer { window.isHidden = true }
+        for (style, scheme) in [(UIUserInterfaceStyle.light, ColorScheme.light), (.dark, .dark), (.light, .light)] {
+            window.rootViewController?.traitOverrides.userInterfaceStyle = style
+            window.updateTraitsIfNeeded()
+            _ = height(of: cell)
+            let typography = try #require(document(in: cell)?.currentTypography)
+            #expect(typography.themeColors == ChatVisualStyle.themeColors(for: scheme))
+
+            let drawn = try #require(ChatMarkdownRenderCache.shared.cachedNativePreparedBlock(
+                for: .init(blockID: paragraph.renderID, styleKey: typography.styleKey, isQuoted: false)))
+            guard case .text(let text, _, _) = drawn else { throw CancellationError() }
+            let code = (text.string as NSString).range(of: "code")
+            let ink = try #require(text.attribute(.foregroundColor, at: code.location, effectiveRange: nil) as? UIColor)
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            #expect(Self.rgb(ink, traits) == Self.rgb(ChatVisualStyle.inlineCodeInkUIColor, traits))
+        }
+    }
+
+    private static func rgb(_ color: UIColor, _ traits: UITraitCollection) -> [Int] {
+        var (red, green, blue, alpha) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+        color.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return [red, green, blue, alpha].map { Int(($0 * 255).rounded()) }
+    }
+
     @Test func voiceOverReadsTheRowAsOneElementWithItsActions() throws {
         var copied: [String] = []
         let row = Self.row()
@@ -779,6 +814,50 @@ struct ChatTimelineControllerPlanTests {
         let collidedA = ChatTimelineInput(entries: firstVisitEntries, entriesRevision: 99)
         let collidedB = ChatTimelineInput(entries: secondVisitEntries, entriesRevision: 99)
         #expect(collidedA != collidedB)
+    }
+
+    /// With no row to lay out, no layout pass follows to report that the conversation is ready.
+    @MainActor @Test func aConversationThatOnlyBecomesReadyIsReportedWithoutALayoutPass() async throws {
+        var reports = 0
+        let controller = ChatTimelineController(
+            actions: ChatTimelineActions(firstPositionedLayout: { reports += 1 }))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: ChatTimelineFixture.entries(0..<6)))
+        controller.apply(ChatTimelineState(generation: 1, revision: 1, rows: rows, isReady: false))
+        window.layoutIfNeeded()
+        await Task.yield()
+        #expect(reports == 0)
+
+        controller.apply(ChatTimelineState(generation: 1, revision: 2, rows: rows, isReady: true))
+        await Task.yield()
+        #expect(reports == 1)
+    }
+
+    /// An apply put off to a later turn never takes the list back, but a model that starts over is shown.
+    @MainActor @Test func aDeferredStateOlderThanTheOneShownIsDropped() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: ChatTimelineFixture.entries(0..<6)))
+        func state(_ revision: Int, _ count: Int, generation: Int = 1) -> ChatTimelineState {
+            ChatTimelineState(
+                generation: generation, revision: revision, rows: Array(rows.prefix(count)), isReady: true)
+        }
+        func shown() -> Int { controller.collectionView(controller.timeline, numberOfItemsInSection: 0) }
+        controller.apply(state(5, 6))
+        let all = shown()
+        #expect(all > 1)
+        controller.applyUnlessOutdated(state(4, 1))
+        #expect(shown() == all)
+        controller.applyUnlessOutdated(state(1, 1, generation: 2))
+        #expect(shown() == 1)
+        controller.apply(state(0, 6, generation: 2))
+        #expect(shown() > 1)
     }
 
     @MainActor @Test func backgroundRoundTripPreservesScrolledUpPositionAcrossKeyboardDropAndMemoryWarning() async throws {

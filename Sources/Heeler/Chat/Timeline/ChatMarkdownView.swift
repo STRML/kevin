@@ -1628,9 +1628,10 @@ struct ChatMarkdownNativeTypography: Equatable, Sendable {
             canOpenFiles: canOpenFiles)
     }
 
-    /// What `ChatMarkdownView` reads from its environment, from a cell's
-    /// traits instead, with the same metrics.
+    /// What `ChatMarkdownView` reads from its environment in a Chat row, from
+    /// a cell's traits instead: the same metrics, and Chat's own theme.
     init(traits: UITraitCollection, isMuted: Bool, canOpenImages: Bool, canOpenFiles: Bool) {
+        let colorScheme: ColorScheme = traits.userInterfaceStyle == .dark ? .dark : .light
         let body = UIFontMetrics(forTextStyle: .body)
         func scaled(_ value: CGFloat) -> CGFloat { body.scaledValue(for: value, compatibleWith: traits) }
         self.init(
@@ -1638,9 +1639,9 @@ struct ChatMarkdownNativeTypography: Equatable, Sendable {
             percent: traits[ChatPercentTrait.self],
             reading: traits[ChatReadingTrait.self],
             chatFont: traits.chatFont,
-            colorScheme: traits.userInterfaceStyle == .dark ? .dark : .light,
+            colorScheme: colorScheme,
             density: traits[ChatDensityTrait.self],
-            themeColors: .system,
+            themeColors: ChatVisualStyle.themeColors(for: colorScheme),
             displayScale: traits.displayScale,
             isMuted: isMuted,
             usesFootnoteScale: false,
@@ -3733,7 +3734,7 @@ final class ChatMarkdownDocumentUIView: UIView {
 
     private var currentBlocks: [ChatMarkdownBlock] = []
     private var currentRenderIDs: [UInt64] = []
-    private var currentTypography: ChatMarkdownNativeTypography?
+    private(set) var currentTypography: ChatMarkdownNativeTypography?
     private var currentStyleKey: ChatMarkdownNativeStyleKey?
     private var currentFonts: ChatMarkdownNativeFontPack?
     private var preparedBlocks: [ChatMarkdownNativePreparedBlock] = []

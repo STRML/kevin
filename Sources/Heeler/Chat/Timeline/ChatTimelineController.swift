@@ -1000,6 +1000,18 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     // MARK: Updates
 
+    /// For a caller that puts an apply off to a later turn, when a newer state
+    /// may be in. `apply` itself takes a lower revision: a `ChatTimelineModel`
+    /// that was reset, or another one, counts from the start again.
+    func applyUnlessOutdated(_ state: ChatTimelineState) {
+        if let newest = heldState ?? applied, newest.generation == state.generation,
+            state.revision < newest.revision
+        {
+            return
+        }
+        apply(state)
+    }
+
     func apply(_ state: ChatTimelineState) {
         loadViewIfNeeded()
         guard cellRegistration != nil else { return }
@@ -1193,9 +1205,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 for id in wanting { self?.requestOutput(id) }
             }
         }
-        let leavesLayoutToNextPass = !previousShownIDs.isEmpty
+        let changesRows = !sameStructure || !changed.isEmpty
+        let leavesLayoutToNextPass = changesRows && !previousShownIDs.isEmpty
             && keepsPlaceWithoutRestore(anchor, changed: changed, sameStructure: sameStructure)
-        if !sameStructure || !changed.isEmpty {
+        if changesRows {
             let changesOnlyBelowViewport =
                 sameStructure && !latch.isFollowing
                 && changed.allSatisfy { id in
