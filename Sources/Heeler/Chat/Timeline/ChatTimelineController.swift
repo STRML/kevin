@@ -1160,7 +1160,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             } else {
                 captureAnchor()
             }
-        if activeMessageJumpTarget != nil || isTopJumpAnimating {
+        let cutsJumpShort = activeMessageJumpTarget != nil || isTopJumpAnimating
+        if cutsJumpShort {
             activeMessageJumpTarget = nil
             isTopJumpAnimating = false
             collectionView.setContentOffset(collectionView.contentOffset, animated: false)
@@ -1206,7 +1207,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             }
         }
         let changesRows = !sameStructure || !changed.isEmpty
-        let leavesLayoutToNextPass = changesRows && !previousShownIDs.isEmpty
+        // A jump cut short still has to reach its row, and only `restore` takes it there.
+        let leavesLayoutToNextPass = changesRows && !previousShownIDs.isEmpty && !cutsJumpShort
             && keepsPlaceWithoutRestore(anchor, changed: changed, sameStructure: sameStructure)
         if changesRows {
             let changesOnlyBelowViewport =

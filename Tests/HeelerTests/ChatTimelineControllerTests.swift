@@ -860,6 +860,59 @@ struct ChatTimelineControllerPlanTests {
         #expect(shown() > 1)
     }
 
+    /// An answer that grows while the list is still moving to a message puts the list on that message.
+    @MainActor @Test func aJumpCutShortByAGrowingAnswerLandsOnItsMessage() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let paragraph = "Detailed assistant response paragraph with plenty of lines. "
+        let answer = String(repeating: paragraph, count: 60)
+        func show(lastAnswer: String, revision: Int) async {
+            let entries = [
+                ChatEntry(id: ChatEntryID("u0"), sourceOffset: 0, content: .user(ChatUserMessage(text: "Opening"))),
+                ChatEntry(id: ChatEntryID("a0"), sourceOffset: 100, content: .assistant(ChatAssistantMessage(text: answer))),
+                ChatEntry(id: ChatEntryID("u1"), sourceOffset: 200, content: .user(ChatUserMessage(text: "First prompt"))),
+                ChatEntry(
+                    id: ChatEntryID("a1"), sourceOffset: 300,
+                    content: .assistant(ChatAssistantMessage(text: lastAnswer))),
+            ]
+            model.updateIfNeeded(
+                conversation: 1,
+                input: ChatTimelineInput(entries: entries, entriesRevision: revision),
+                isReady: true)
+            await model.settled()
+            controller.apply(model.state)
+        }
+        await show(lastAnswer: answer, revision: 1)
+        window.layoutIfNeeded()
+
+        let timeline = controller.timeline
+        let target = ChatRowID.entry(ChatEntryID("u1"))
+        controller.scrollToRow(target)
+        #expect(!controller.isFollowing)
+        let inFlight = timeline.contentOffset.y
+
+        await show(lastAnswer: answer + String(repeating: paragraph, count: 20), revision: 2)
+        window.layoutIfNeeded()
+        let landed = timeline.contentOffset.y
+
+        controller.scrollToRow(target)
+        controller.scrollViewDidEndScrollingAnimation(timeline)
+        window.layoutIfNeeded()
+        let destination = timeline.contentOffset.y
+        #expect(abs(inFlight - destination) > 1, "the jump was over before the answer grew")
+        #expect(abs(landed - destination) <= 0.5)
+        #expect(destination > timeline.minOffsetY + 1)
+    }
+
     @MainActor @Test func backgroundRoundTripPreservesScrolledUpPositionAcrossKeyboardDropAndMemoryWarning() async throws {
         let controller = ChatTimelineController(actions: ChatTimelineActions())
         let model = ChatTimelineModel()
