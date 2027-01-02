@@ -8148,7 +8148,8 @@ extension ConsoleStore {
             from: Array(entries.suffix(maxEntries)),
             maxBytes: maxBytes,
             includeTools: true,
-            includeReasoning: true)
+            includeReasoning: true,
+            newestFirst: true)
     }
 
     /// Loads a session's transcript on demand through Kevin's standard Chat
@@ -8341,7 +8342,7 @@ extension ConsoleStore {
         maxBytes: Int,
         includeTools: Bool,
         includeReasoning: Bool,
-        newestFirst: Bool = false
+        newestFirst: Bool
     ) -> [CoordinatorTranscriptSnippet] {
         var snippets: [CoordinatorTranscriptSnippet] = []
         var usedBytes = 0
@@ -8378,7 +8379,7 @@ extension ConsoleStore {
             let remaining = max(0, maxBytes - usedBytes)
             guard remaining > 0 else { break }
             let clipped = trimmed.utf8.count > remaining ? String(trimmed.prefix(remaining)) : trimmed
-            snippets.append(CoordinatorTranscriptSnippet(role: role, text: clipped))
+            snippets.append(CoordinatorTranscriptSnippet(role: role, text: clipped, entryID: entry.id.rawValue))
             usedBytes += clipped.utf8.count
         }
         return newestFirst ? snippets.reversed() : snippets

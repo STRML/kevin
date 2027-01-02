@@ -894,10 +894,10 @@ struct HarnessCoordinatorBackendTests {
             .init(role: .assistant, text: "Checking.\n\nAll green.", hostSessionID: sessionA),
         ]
         // Transcript has 2 separate assistant entries and slightly different user text.
-        let syncedFromA: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = [
-            (.user, "Status?"),
-            (.assistant, "Checking."),
-            (.assistant, "All green."),
+        let syncedFromA: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.user, "Status?", "e1"),
+            (.assistant, "Checking.", "e2"),
+            (.assistant, "All green.", "e3"),
         ]
 
         // Repeated opens (10x) stay strictly idempotent with 0 duplicate growth.
@@ -910,38 +910,63 @@ struct HarnessCoordinatorBackendTests {
         #expect(current[0].text == "Go")
         #expect(current[1].text == "Six mega-swarm prompts sent.")
         #expect(current[2].hostSessionID == sessionA)
+        #expect(current[2].hostEntryID == "e1")
         #expect(current[3].text == "Checking.")
         #expect(current[4].text == "All green.")
+
+        // 40-turn Host session synced with a bounded 30-entry window keeps older owned turns 1..10.
+        var fortyTurns: [CoordinatorStore.ConversationMessage] = [
+            .init(role: .user, text: "Pre-switch")
+        ]
+        for idx in 1...40 {
+            fortyTurns.append(.init(
+                role: idx.isMultiple(of: 2) ? .assistant : .user,
+                text: "Turn \(idx)",
+                hostSessionID: sessionA,
+                hostEntryID: "t-\(idx)"))
+        }
+        let window30: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = (11...40).map { idx in
+            (idx.isMultiple(of: 2) ? .assistant : .user, "Turn \(idx)", "t-\(idx)")
+        }
+        let afterBoundedSync = CoordinatorStore.replacingHostSessionMessages(
+            in: fortyTurns, for: sessionA, with: window30)
+        #expect(afterBoundedSync.count == 41)
+        #expect(afterBoundedSync[0].text == "Pre-switch")
+        #expect(afterBoundedSync[1].text == "Turn 1")
+        #expect(afterBoundedSync[10].text == "Turn 10")
+        #expect(afterBoundedSync[11].text == "Turn 11")
+        #expect(afterBoundedSync[40].text == "Turn 40")
 
         // Host -> Direct -> Host preserves interleaved Direct turns even when Host A grows or clips.
         let withDirect = current + [
             .init(role: .user, text: "Quick Direct question"),
             .init(role: .assistant, text: "Quick Direct answer"),
         ]
-        let clippedAndGrownA: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = [
-            (.assistant, "All green."),
-            (.user, "Desktop follow-up"),
-            (.assistant, "Desktop reply"),
+        let clippedAndGrownA: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.assistant, "All green.", "e3"),
+            (.user, "Desktop follow-up", "e4"),
+            (.assistant, "Desktop reply", "e5"),
         ]
         let afterHostGrowth = CoordinatorStore.replacingHostSessionMessages(
             in: withDirect, for: sessionA, with: clippedAndGrownA)
-        #expect(afterHostGrowth.count == 7)
+        #expect(afterHostGrowth.count == 9)
         #expect(afterHostGrowth[0].text == "Go")
-        #expect(afterHostGrowth[2].text == "All green.")
-        #expect(afterHostGrowth[4].text == "Desktop reply")
-        #expect(afterHostGrowth[5].text == "Quick Direct question")
-        #expect(afterHostGrowth[6].text == "Quick Direct answer")
+        #expect(afterHostGrowth[2].text == "Status?")
+        #expect(afterHostGrowth[4].text == "All green.")
+        #expect(afterHostGrowth[6].text == "Desktop reply")
+        #expect(afterHostGrowth[7].text == "Quick Direct question")
+        #expect(afterHostGrowth[8].text == "Quick Direct answer")
 
         // Starting a fresh Host session B keeps Direct turns AND session A intact.
-        let syncedFromB: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = [
-            (.user, "Fresh session"),
-            (.assistant, "Ready."),
+        let syncedFromB: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.user, "Fresh session", "b1"),
+            (.assistant, "Ready.", "b2"),
         ]
         let afterSessionB = CoordinatorStore.replacingHostSessionMessages(
             in: afterHostGrowth, for: sessionB, with: syncedFromB)
-        #expect(afterSessionB.count == 9)
-        #expect(afterSessionB[7].hostSessionID == sessionB)
-        #expect(afterSessionB[8].text == "Ready.")
+        #expect(afterSessionB.count == 11)
+        #expect(afterSessionB[9].hostSessionID == sessionB)
+        #expect(afterSessionB[10].text == "Ready.")
     }
 
     @Test @MainActor func transcriptSnippetsPreserveSequentialOffsetPagingAndStripSeedPreamble() {
@@ -963,6 +988,18 @@ struct HarnessCoordinatorBackendTests {
         let newest = ConsoleStore.extractTranscriptSnippets(
             from: entries, maxBytes: 512, includeTools: false, includeReasoning: false, newestFirst: true)
         #expect(newest.map(\.text) == ["First real question", "First reply", "Latest follow-up", "Latest answer"])
+        #expect(newest.map(\.entryID) == ["u1", "a1", "u2", "a2"])
+
+        // Tail with an older entry > 2 KB still returns the newest entries when newestFirst == true.
+        let tailWithHugeOldest: [ChatEntry] = [
+            ChatEntry(id: ChatEntryID("big"), sourceOffset: 1, content: .assistant(ChatAssistantMessage(text: String(repeating: "A", count: 3000)))),
+            ChatEntry(id: ChatEntryID("n1"), sourceOffset: 2, content: .user(ChatUserMessage(text: "Newest prompt"))),
+            ChatEntry(id: ChatEntryID("n2"), sourceOffset: 3, content: .assistant(ChatAssistantMessage(text: "Newest reply"))),
+        ]
+        let tail = ConsoleStore.extractTranscriptSnippets(
+            from: tailWithHugeOldest, maxBytes: 2048, includeTools: true, includeReasoning: true, newestFirst: true)
+        #expect(tail.last?.text == "Newest reply")
+        #expect(tail.contains(where: { $0.text == "Newest prompt" }))
 
         // Oldest-first (offset != nil) fills sequentially from index 0 so paging never skips entries.
         let pageEntries = (0..<6).map { idx in

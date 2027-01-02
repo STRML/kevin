@@ -88,15 +88,9 @@ struct ConsoleSplitWidthBridge: UIViewControllerRepresentable {
             pendingPresentation = presentation
             guard let split = splitViewController else { return }
             let width = presentation.sidebarWidth
-            if presentation.isDuoInnerPortrait {
-                split.minimumPrimaryColumnWidth = width.minimum
-                split.maximumPrimaryColumnWidth = width.maximum ?? 600
-                split.preferredPrimaryColumnWidthFraction = 0.78
-            } else {
-                split.minimumPrimaryColumnWidth = width.minimum
-                split.maximumPrimaryColumnWidth = width.maximum ?? UISplitViewController.automaticDimension
-                split.preferredPrimaryColumnWidth = width.ideal
-            }
+            split.minimumPrimaryColumnWidth = width.minimum
+            split.maximumPrimaryColumnWidth = width.maximum ?? UISplitViewController.automaticDimension
+            split.preferredPrimaryColumnWidth = width.ideal
         }
     }
 }

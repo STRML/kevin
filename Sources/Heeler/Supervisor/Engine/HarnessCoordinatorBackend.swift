@@ -72,12 +72,12 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     /// Reads recent user/assistant messages from the linked Host session so turns
     /// typed on desktop stay visible in Kev's mobile Chat view.
     func syncMessagesFromLinkedSession(limit: Int = 30) async -> [(role: CoordinatorStore.ConversationMessage.Role, text: String)]? {
-        await syncMessagesWithSessionKey(limit: limit)?.messages
+        await syncMessagesWithSessionKey(limit: limit)?.messages.map { ($0.role, $0.text) }
     }
 
     func syncMessagesWithSessionKey(limit: Int = 30) async -> (
         sessionKey: String,
-        messages: [(role: CoordinatorStore.ConversationMessage.Role, text: String)]
+        messages: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)]
     )? {
         guard let session = linkedLiveSession() else { return nil }
         guard let page = await bridge.loadSessionTranscript(
@@ -88,17 +88,17 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
             includeTools: false,
             includeReasoning: false
         ) else { return nil }
-        var synced: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = []
+        var synced: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = []
         for snippet in page.entries {
             let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             if snippet.role == "user" {
                 let cleaned = Self.stripCoordinatorPreamble(from: trimmed)
                 if !cleaned.isEmpty {
-                    synced.append((.user, cleaned))
+                    synced.append((.user, cleaned, snippet.entryID))
                 }
             } else if snippet.role == "assistant" {
-                synced.append((.assistant, trimmed))
+                synced.append((.assistant, trimmed, snippet.entryID))
             }
         }
         return (CoordinatorStore.hostSessionKey(for: session.id), synced)

@@ -506,6 +506,13 @@ enum AgentStopOutcome: Equatable, Sendable {
 struct CoordinatorTranscriptSnippet: Equatable, Sendable {
     let role: String
     let text: String
+    let entryID: String?
+
+    init(role: String, text: String, entryID: String? = nil) {
+        self.role = role
+        self.text = text
+        self.entryID = entryID
+    }
 }
 
 /// Paginated snapshot of a session's on-disk or live Chat transcript.

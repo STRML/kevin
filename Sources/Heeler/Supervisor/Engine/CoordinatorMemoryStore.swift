@@ -48,12 +48,20 @@ struct CoordinatorPersistedMessage: Identifiable, Codable, Equatable, Sendable {
     let role: String
     let text: String
     var hostSessionID: String?
+    var hostEntryID: String?
 
-    init(id: UUID, role: String, text: String, hostSessionID: String? = nil) {
+    init(
+        id: UUID,
+        role: String,
+        text: String,
+        hostSessionID: String? = nil,
+        hostEntryID: String? = nil
+    ) {
         self.id = id
         self.role = role
         self.text = text
         self.hostSessionID = hostSessionID
+        self.hostEntryID = hostEntryID
     }
 }
 
