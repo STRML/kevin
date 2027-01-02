@@ -214,7 +214,7 @@ final class ThermalPerfMonitor {
     /// Each stack sample suspends the main thread, so a busy but healthy one,
     /// as while an answer streams, is never sampled here. `HangWatchdog`
     /// samples the stalls themselves.
-    static func samplesMainStack(at thermal: ProcessInfo.ThermalState) -> Bool {
+    nonisolated static func samplesMainStack(at thermal: ProcessInfo.ThermalState) -> Bool {
         thermal == .serious || thermal == .critical
     }
 

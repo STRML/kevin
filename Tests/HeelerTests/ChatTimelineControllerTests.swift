@@ -446,7 +446,8 @@ struct ChatTimelineViewTests {
 
         echo.state = .unconfirmed
         host.rootView = await timeline(revision: 2)
-        for _ in 0..<100 where try newestCell().bounds.height <= before {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while try newestCell().bounds.height <= before, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         try await Task.sleep(for: .milliseconds(100))

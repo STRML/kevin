@@ -1532,7 +1532,8 @@ struct ChatMarkdownDocumentAccessibilityTests {
         let cells = try #require(grid.accessibilityElements as? [UIAccessibilityElement])
         #expect(cells.map(\.accessibilityLabel) == ["A, 1", "B, 2", "C, 3", "D, 4", "E, 5"])
         #expect(cells.allSatisfy { grid.bounds.contains($0.accessibilityFrameInContainerSpace) })
-        #expect(try #require(cells.last).accessibilityFrameInContainerSpace.maxX > 360)
+        let last = try #require(cells.last)
+        #expect(last.accessibilityFrameInContainerSpace.maxX > 360)
     }
 
     /// VoiceOver loses its place when the element it is on goes away.
