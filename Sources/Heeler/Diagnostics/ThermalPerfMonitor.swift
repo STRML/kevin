@@ -53,10 +53,20 @@ final class ThermalPerfMonitor {
     private var lastThreadCPUTimes: [mach_port_t: TimeInterval] = [:]
     private var isStarted = false
     private var isActive = true
-    private let stackSampler: StallStackSampler?
+    private let thermalState: () -> ProcessInfo.ThermalState
+    private let sampleStack: (@Sendable () -> [UInt]?)?
 
-    init(stackSampler: StallStackSampler? = nil) {
-        self.stackSampler = stackSampler
+    convenience init(stackSampler: StallStackSampler?) {
+        var sampleStack: (@Sendable () -> [UInt]?)?
+        if let stackSampler {
+            sampleStack = { stackSampler.sample() }
+        }
+        self.init(thermalState: { ProcessInfo.processInfo.thermalState }, sampleStack: sampleStack)
+    }
+
+    init(thermalState: @escaping () -> ProcessInfo.ThermalState, sampleStack: (@Sendable () -> [UInt]?)?) {
+        self.thermalState = thermalState
+        self.sampleStack = sampleStack
     }
 
     func start() {
@@ -78,7 +88,7 @@ final class ThermalPerfMonitor {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.logSample(reason: "thermalChanged", force: true)
+                _ = self?.logSample(reason: "thermalChanged", force: true)
             }
         }
 
@@ -123,7 +133,9 @@ final class ThermalPerfMonitor {
         }
     }
 
-    private func logSample(reason: String, force: Bool) {
+    /// The task is the burst of main-thread stacks, when this sample takes one.
+    @discardableResult
+    func logSample(reason: String, force: Bool) -> Task<Void, Never>? {
         let now = ProcessInfo.processInfo.systemUptime
         let dt = max(0.001, now - lastSampleTime)
         let cpuNow = Self.totalCPUTimeSeconds()
@@ -135,12 +147,12 @@ final class ThermalPerfMonitor {
         lastCPUTime = cpuNow
         lastMainCPUTime = mainNow
 
-        let thermal = ProcessInfo.processInfo.thermalState
+        let thermal = thermalState()
         let shouldLog = force
             || thermal != .nominal
             || cpuPercent >= Self.highCPUPercentThreshold
             || (now - lastBaselineLogTime) >= Self.baselineLogInterval
-        guard shouldLog else { return }
+        guard shouldLog else { return nil }
         lastBaselineLogTime = now
         let threadDt = max(0.001, now - lastThreadSampleTime)
         lastThreadSampleTime = now
@@ -183,12 +195,15 @@ final class ThermalPerfMonitor {
             || cpuPercent >= Self.warnCPUPercentThreshold
         ) ? .warn : .info
 
-        if Self.samplesMainStack(at: thermal), let sampler = stackSampler {
-            Task.detached(priority: .utility) {
+        // Each stack suspends the main thread, so a busy but healthy one, as
+        // while an answer streams, is left alone. On TestFlight `HangWatchdog`
+        // samples the stalls themselves.
+        if thermal == .serious || thermal == .critical, let sampleStack {
+            return Task.detached(priority: .utility) {
                 var burst: [String] = []
                 var seen: Set<String> = []
                 for idx in 0..<5 {
-                    if let frames = sampler.sample()?.prefix(8), !frames.isEmpty {
+                    if let frames = sampleStack()?.prefix(8), !frames.isEmpty {
                         let sig = frames.map { String(format: "0x%lx", $0) }.joined(separator: ",")
                         if seen.insert(sig).inserted {
                             burst.append(sig)
@@ -206,16 +221,9 @@ final class ThermalPerfMonitor {
                     AppLog.event(level, .app, "Perf sample", fields: fields)
                 }
             }
-            return
         }
         AppLog.event(level, .app, "Perf sample", fields: fields)
-    }
-
-    /// Each stack sample suspends the main thread, so a busy but healthy one,
-    /// as while an answer streams, is never sampled here. `HangWatchdog`
-    /// samples the stalls themselves.
-    nonisolated static func samplesMainStack(at thermal: ProcessInfo.ThermalState) -> Bool {
-        thermal == .serious || thermal == .critical
+        return nil
     }
 
     private struct ThreadSnapshot: Sendable {
