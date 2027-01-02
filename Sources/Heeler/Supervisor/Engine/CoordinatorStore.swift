@@ -246,7 +246,6 @@ final class CoordinatorStore {
         let activeHostKey = currentHostSessionKey
         let submittedUserMessageID = appendMessage(
             role: .user, text: displayText, hostSessionID: activeHostKey)
-        activeTurnUserMessageID = submittedUserMessageID
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
@@ -294,7 +293,11 @@ final class CoordinatorStore {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.executeTurn(userText: trimmed, attachments: attachments, fromVoice: fromVoice)
+            await self.executeTurn(
+                userText: trimmed,
+                attachments: attachments,
+                fromVoice: fromVoice,
+                userMessageID: submittedUserMessageID)
         }
         activeTurnTask = task
         activeTurnGeneration = generation
@@ -327,10 +330,21 @@ final class CoordinatorStore {
     private func executeTurn(
         userText: String,
         attachments: [CoordinatorAttachment] = [],
-        fromVoice: Bool = false
+        fromVoice: Bool = false,
+        userMessageID: UUID? = nil
     ) async {
         if fromVoice {
             voiceTurnsInSession += 1
+        }
+        let turnBackendMode = settings.snapshot.backendMode
+        activeTurnBackendMode = turnBackendMode
+        defer { activeTurnBackendMode = nil }
+        if turnBackendMode != .hostSession,
+            let userID = userMessageID,
+            let idx = messages.lastIndex(where: { $0.id == userID })
+        {
+            messages[idx].hostSessionID = nil
+            messages[idx].hostEntryIDs = []
         }
         activeAssistantMessageID = nil
         spokenSegments = []
@@ -348,20 +362,33 @@ final class CoordinatorStore {
         dispatchAckSpokenInTurn = false
         cancelSlowToolFeedback()
         turnPlaybackBaseline = playbackFinishedCount
+        var turnAssistantMessageID: UUID?
         let result = await backend.runTurn(
             userText: userText,
             attachments: attachments,
             onTextDelta: { [weak self] delta in
                 self?.handleTextDelta(delta)
+                if turnAssistantMessageID == nil {
+                    turnAssistantMessageID = self?.activeAssistantMessageID
+                }
             },
             onSentence: { [weak self] sentence in
                 self?.handleModelSentence(sentence)
+                if turnAssistantMessageID == nil {
+                    turnAssistantMessageID = self?.activeAssistantMessageID
+                }
             },
             onToolActivity: { [weak self] activity in
                 self?.handleToolActivity(activity)
             })
         cancelSlowToolFeedback()
         if Task.isCancelled {
+            if turnBackendMode == .hostSession {
+                backfillHostSessionTagForTurn(
+                    userMessageID: userMessageID,
+                    assistantMessageID: turnAssistantMessageID)
+                persistConversation()
+            }
             if voiceState != .listening {
                 voiceState = .idle
             }
@@ -370,7 +397,11 @@ final class CoordinatorStore {
         switch result {
         case .completed:
             toolActivity = nil
-            backfillHostSessionTagForActiveTurn()
+            if turnBackendMode == .hostSession {
+                backfillHostSessionTagForTurn(
+                    userMessageID: userMessageID,
+                    assistantMessageID: turnAssistantMessageID)
+            }
             persistConversation()
             if currentTurnSpeaks {
                 await drainSpeech()
@@ -382,6 +413,12 @@ final class CoordinatorStore {
             await handlePendingConfirmation()
         case .cancelled:
             toolActivity = nil
+            if turnBackendMode == .hostSession {
+                backfillHostSessionTagForTurn(
+                    userMessageID: userMessageID,
+                    assistantMessageID: turnAssistantMessageID)
+                persistConversation()
+            }
             cancelledTurnsInSession += 1
             if voiceState != .listening {
                 await settleAfterTurn()
@@ -417,7 +454,9 @@ final class CoordinatorStore {
             let cleaned = delta.drop(while: { $0 == "\n" || $0 == "\r" })
             guard !cleaned.isEmpty else { return }
             activeAssistantMessageID = appendMessage(
-                role: .assistant, text: String(cleaned), hostSessionID: currentHostSessionKey)
+                role: .assistant,
+                text: String(cleaned),
+                hostSessionID: activeTurnBackendMode == .hostSession ? currentHostSessionKey : nil)
         }
         gate.clearConfirmationPromptRecency()
     }
@@ -432,7 +471,10 @@ final class CoordinatorStore {
             {
                 messages[index].text += " " + trimmed
             } else {
-                activeAssistantMessageID = appendMessage(role: .assistant, text: trimmed)
+                activeAssistantMessageID = appendMessage(
+                    role: .assistant,
+                    text: trimmed,
+                    hostSessionID: activeTurnBackendMode == .hostSession ? currentHostSessionKey : nil)
             }
         }
         gate.clearConfirmationPromptRecency()
@@ -1569,7 +1611,7 @@ final class CoordinatorStore {
         return text.isEmpty ? header : "\(header)\n\(text)"
     }
 
-    @ObservationIgnored private var activeTurnUserMessageID: UUID?
+    @ObservationIgnored private var activeTurnBackendMode: CoordinatorBackendMode?
 
     static func hostSessionKey(for id: ConsoleAgent.ID) -> String {
         "\(id.hostID.uuidString):\(id.paneID)"
@@ -1582,10 +1624,13 @@ final class CoordinatorStore {
         return Self.hostSessionKey(for: linked.id)
     }
 
-    private func backfillHostSessionTagForActiveTurn() {
-        let completed = harnessBackend?.lastCompletedTurnEntryIDs
+    private func backfillHostSessionTagForTurn(
+        userMessageID: UUID?,
+        assistantMessageID: UUID?
+    ) {
+        let completed = harnessBackend?.takeLastCompletedTurnEntryIDs()
         guard let key = completed?.sessionKey ?? currentHostSessionKey else { return }
-        if let userID = activeTurnUserMessageID,
+        if let userID = userMessageID,
             let idx = messages.lastIndex(where: { $0.id == userID })
         {
             if messages[idx].hostSessionID == nil {
@@ -1595,7 +1640,7 @@ final class CoordinatorStore {
                 messages[idx].hostEntryIDs = ids
             }
         }
-        if let assistantID = activeAssistantMessageID,
+        if let assistantID = assistantMessageID,
             let idx = messages.lastIndex(where: { $0.id == assistantID })
         {
             if messages[idx].hostSessionID == nil {
@@ -1984,17 +2029,110 @@ final class CoordinatorStore {
                 hostEntryIDs: item.entryID.map { [$0] } ?? [])
         }
 
-        let keptOlderOwned: [ConversationMessage]
+        func untaggedMatches(
+            _ msg: ConversationMessage,
+            _ item: (role: ConversationMessage.Role, text: String, entryID: String?)
+        ) -> Bool {
+            guard msg.hostEntryIDs.isEmpty, msg.role == item.role else { return false }
+            if msg.text == item.text { return true }
+            return msg.text.count >= 24 && item.text.count >= 24
+                && (msg.text.hasPrefix(item.text) || item.text.hasPrefix(msg.text))
+        }
+
+        var keptOlderOwned: [ConversationMessage]
         if let firstOverlap = owned.firstIndex(where: { msg in
             !msg.hostEntryIDs.isEmpty && msg.hostEntryIDs.contains(where: { syncedEntryIDs.contains($0) })
         }) {
-            keptOlderOwned = Array(owned[..<firstOverlap])
-        } else if let exactTextAnchor = owned.firstIndex(where: { msg in
-            msg.role == synced[0].role && msg.text == synced[0].text
+            var overlapStart = firstOverlap
+            // Walk backwards across any contiguous untagged turn(s) immediately preceding
+            // `firstOverlap` (e.g. an interrupted turn that didn't capture entry IDs before
+            // the next turn completed) so they are replaced rather than duplicated.
+            var untaggedRunStart = firstOverlap
+            while untaggedRunStart > 0 && owned[untaggedRunStart - 1].hostEntryIDs.isEmpty {
+                untaggedRunStart -= 1
+            }
+            if untaggedRunStart < firstOverlap {
+                var syncedCursor = synced.firstIndex(where: { item in
+                    guard let id = item.entryID else { return false }
+                    return owned[firstOverlap].hostEntryIDs.contains(id)
+                }) ?? 0
+                var idx = firstOverlap - 1
+                while idx >= untaggedRunStart && syncedCursor > 0 {
+                    let msg = owned[idx]
+                    if let match = synced[..<syncedCursor].lastIndex(where: { untaggedMatches(msg, $0) }) {
+                        overlapStart = idx
+                        syncedCursor = match
+                        idx -= 1
+                        continue
+                    }
+                    // An interrupted turn may have left a short partial assistant bubble
+                    // immediately after its user message; if the preceding untagged user
+                    // message matches an earlier entry in `synced`, replace the whole pair.
+                    if msg.role == .assistant,
+                        idx > untaggedRunStart,
+                        owned[idx - 1].role == .user,
+                        let userMatch = synced[..<syncedCursor].lastIndex(where: {
+                            untaggedMatches(owned[idx - 1], $0)
+                        })
+                    {
+                        overlapStart = idx - 1
+                        syncedCursor = userMatch
+                        idx -= 2
+                        continue
+                    }
+                    break
+                }
+            }
+
+            keptOlderOwned = Array(owned[..<overlapStart])
+
+            // If `owned[firstOverlap]` combined multiple assistant entries (e.g. ["a1", "a2"])
+            // and the bounded incoming window starts inside it (at "a2"), preserve the dropped
+            // earlier part ("a1") before `replacement` so nothing is lost.
+            if overlapStart == firstOverlap {
+                let partial = owned[firstOverlap]
+                if partial.hostEntryIDs.count > 1,
+                    let firstCoveredOffset = partial.hostEntryIDs.firstIndex(where: { syncedEntryIDs.contains($0) }),
+                    firstCoveredOffset > 0
+                {
+                    let droppedIDs = Array(partial.hostEntryIDs[..<firstCoveredOffset])
+                    let firstCoveredID = partial.hostEntryIDs[firstCoveredOffset]
+                    let firstCoveredText = synced.first(where: { $0.entryID == firstCoveredID })?.text ?? ""
+                    var preservedPrefix: String?
+                    if !firstCoveredText.isEmpty,
+                        let range = partial.text.range(of: "\n\n" + firstCoveredText, options: .backwards)
+                    {
+                        let candidate = String(partial.text[..<range.lowerBound])
+                        if !candidate.isEmpty {
+                            preservedPrefix = candidate
+                        }
+                    }
+                    if preservedPrefix == nil {
+                        let chunks = partial.text.components(separatedBy: "\n\n")
+                        if chunks.count == partial.hostEntryIDs.count {
+                            let candidate = chunks[..<firstCoveredOffset].joined(separator: "\n\n")
+                            if !candidate.isEmpty {
+                                preservedPrefix = candidate
+                            }
+                        }
+                    }
+                    if let preservedPrefix {
+                        keptOlderOwned.append(
+                            ConversationMessage(
+                                role: partial.role,
+                                text: preservedPrefix,
+                                hostSessionID: sessionKey,
+                                hostEntryIDs: droppedIDs))
+                    }
+                }
+            }
+        } else if let exactTextAnchor = owned.lastIndex(where: { msg in
+            msg.hostEntryIDs.isEmpty && msg.role == synced[0].role && msg.text == synced[0].text
         }) {
             keptOlderOwned = Array(owned[..<exactTextAnchor])
-        } else if synced[0].text.count >= 24, let prefixAnchor = owned.firstIndex(where: { msg in
-            msg.role == synced[0].role
+        } else if synced[0].text.count >= 24, let prefixAnchor = owned.lastIndex(where: { msg in
+            msg.hostEntryIDs.isEmpty
+                && msg.role == synced[0].role
                 && msg.text.count >= 24
                 && (msg.text.hasPrefix(synced[0].text) || synced[0].text.hasPrefix(msg.text))
         }) {

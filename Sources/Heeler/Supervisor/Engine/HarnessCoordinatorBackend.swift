@@ -19,7 +19,13 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     private var activePollTask: Task<Void, Never>?
     /// Entry IDs observed during the most recent `runTurn` so live phone turns
     /// carry their transcript entry IDs immediately without waiting for a sync.
-    private(set) var lastCompletedTurnEntryIDs: (sessionKey: String, userIDs: [String], assistantIDs: [String])?
+    private var lastCompletedTurnEntryIDs: (sessionKey: String, userIDs: [String], assistantIDs: [String])?
+
+    /// Consumes and clears the entry IDs captured by the most recent Host `runTurn`.
+    func takeLastCompletedTurnEntryIDs() -> (sessionKey: String, userIDs: [String], assistantIDs: [String])? {
+        defer { lastCompletedTurnEntryIDs = nil }
+        return lastCompletedTurnEntryIDs
+    }
     /// Provides prior in-app Coordinator conversation turns and untrusted depth
     /// so switching from Direct Model (or starting a fresh Host session) seeds
     /// the new dedicated session with redacted context on its first turn.
@@ -262,8 +268,25 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
         let startInstant = ContinuousClock.now
         let deadline = startInstant + turnTimeout
 
+        let recordObservedEntriesOnExit = {
+            if let snapshot = self.bridge.snapshotHostSession(sessionID) {
+                let latestNew = Self.entriesAfterBaseline(
+                    snapshot.entries,
+                    baselineCount: baselineCount,
+                    baselineIDs: baselineEntryIDs)
+                let latestUsers = latestNew.filter { $0.kind == .user }.map(\.id)
+                let latestAssistants = latestNew.filter { $0.kind == .assistant }.map(\.id)
+                if !latestUsers.isEmpty { observedUserEntryIDs = latestUsers }
+                if !latestAssistants.isEmpty { observedAssistantEntryIDs = latestAssistants }
+            }
+            if !observedUserEntryIDs.isEmpty || !observedAssistantEntryIDs.isEmpty {
+                self.lastCompletedTurnEntryIDs = (sessionKey, observedUserEntryIDs, observedAssistantEntryIDs)
+            }
+        }
+
         while ContinuousClock.now < deadline {
             if Task.isCancelled || activeRunCancelled {
+                recordObservedEntriesOnExit()
                 return .cancelled
             }
 
@@ -374,6 +397,7 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
         }
 
         if Task.isCancelled || activeRunCancelled {
+            recordObservedEntriesOnExit()
             return .cancelled
         }
 

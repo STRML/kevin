@@ -265,6 +265,8 @@ private final class FakeHarnessBridge: CoordinatorConsoleBridge {
         return sequence[clamped]
     }
 
+    var transcriptLoadHook: (@MainActor () async -> Void)?
+
     func loadSessionTranscript(
         for agentID: ConsoleAgent.ID,
         offset _: Int?,
@@ -273,7 +275,10 @@ private final class FakeHarnessBridge: CoordinatorConsoleBridge {
         includeTools _: Bool,
         includeReasoning _: Bool
     ) async -> CoordinatorTranscriptPage? {
-        transcriptPageByAgent[agentID]
+        if let hook = transcriptLoadHook {
+            await hook()
+        }
+        return transcriptPageByAgent[agentID]
     }
 }
 
@@ -1010,6 +1015,184 @@ struct HarnessCoordinatorBackendTests {
         #expect(afterSessionB.count == 11)
         #expect(afterSessionB[9].hostSessionID == sessionB)
         #expect(afterSessionB[10].text == "Ready.")
+
+        // P1-2 regression: repeated short text ("Status?") in a non-overlapping later window
+        // must NOT match older turns that already carry different hostEntryIDs.
+        let tenTaggedWithStatus: [CoordinatorStore.ConversationMessage] = (1...10).map { idx in
+            .init(
+                role: idx.isMultiple(of: 2) ? .assistant : .user,
+                text: idx == 1 ? "Status?" : "Old turn \(idx)",
+                hostSessionID: sessionA,
+                hostEntryIDs: ["t-\(idx)"])
+        }
+        let laterWindowStartingWithStatus: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.user, "Status?", "t-30"),
+            (.assistant, "All clear at turn 31.", "t-31"),
+        ]
+        let afterRepeatedStatus = CoordinatorStore.replacingHostSessionMessages(
+            in: tenTaggedWithStatus, for: sessionA, with: laterWindowStartingWithStatus)
+        #expect(afterRepeatedStatus.count == 12)
+        #expect(afterRepeatedStatus[0].hostEntryIDs == ["t-1"])
+        #expect(afterRepeatedStatus[9].hostEntryIDs == ["t-10"])
+        #expect(afterRepeatedStatus[10].hostEntryIDs == ["t-30"])
+
+        // P2-1 regression: interrupted untagged first turn followed by a tagged second turn
+        // must not be duplicated across repeated syncs.
+        var interruptedState: [CoordinatorStore.ConversationMessage] = [
+            .init(role: .user, text: "First question", hostSessionID: sessionA),
+            .init(role: .user, text: "Second question", hostSessionID: sessionA, hostEntryIDs: ["u2"]),
+            .init(role: .assistant, text: "Second answer", hostSessionID: sessionA, hostEntryIDs: ["a2"]),
+        ]
+        let interruptedTranscript: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.user, "First question", "u1"),
+            (.assistant, "First answer", "a1"),
+            (.user, "Second question", "u2"),
+            (.assistant, "Second answer", "a2"),
+        ]
+        for _ in 0..<3 {
+            interruptedState = CoordinatorStore.replacingHostSessionMessages(
+                in: interruptedState, for: sessionA, with: interruptedTranscript)
+        }
+        #expect(interruptedState.map(\.text) == ["First question", "First answer", "Second question", "Second answer"])
+        #expect(interruptedState.map(\.hostEntryIDs) == [["u1"], ["a1"], ["u2"], ["a2"]])
+
+        // P2-2 regression: a combined multi-entry reply (["a1", "a2"]) must preserve "Checking."
+        // when the bounded incoming window starts inside it at "a2", and stay idempotent on re-sync.
+        let combinedStored: [CoordinatorStore.ConversationMessage] = [
+            .init(role: .user, text: "Check", hostSessionID: sessionA, hostEntryIDs: ["u1"]),
+            .init(role: .assistant, text: "Checking.\n\nAll green.", hostSessionID: sessionA, hostEntryIDs: ["a1", "a2"]),
+        ]
+        let midReplyWindow: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.assistant, "All green.", "a2"),
+            (.user, "Next", "u2"),
+        ]
+        let afterMidReply1 = CoordinatorStore.replacingHostSessionMessages(
+            in: combinedStored, for: sessionA, with: midReplyWindow)
+        let afterMidReply2 = CoordinatorStore.replacingHostSessionMessages(
+            in: afterMidReply1, for: sessionA, with: midReplyWindow)
+        #expect(afterMidReply1.map(\.text) == ["Check", "Checking.", "All green.", "Next"])
+        #expect(afterMidReply1.map(\.hostEntryIDs) == [["u1"], ["a1"], ["a2"], ["u2"]])
+        #expect(afterMidReply2.map(\.text) == afterMidReply1.map(\.text))
+        #expect(afterMidReply2.map(\.hostEntryIDs) == afterMidReply1.map(\.hostEntryIDs))
+    }
+
+    @Test @MainActor func hostToDirectToHostPreservesDirectTurnsAndClearBlocksInFlightSync() async {
+        final class ScriptedDirectTransport: StudioTransport, @unchecked Sendable {
+            func listModels() async throws -> [StudioModelInfo] { [] }
+            func streamChat(
+                messages _: [StudioChatMessage],
+                tools _: [StudioToolDefinition],
+                model _: String,
+                disableReasoning _: Bool,
+                onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
+            ) async throws {
+                await onEvent(.textDelta("Direct answer stays safe."))
+                await onEvent(.finished(finishReason: "stop"))
+            }
+            func transcribeAudio(wavData _: Data, model _: String, prompt _: String?) async throws -> String { "" }
+            func synthesizeSpeech(text _: String, model _: String, voice _: String, speed _: Double) async throws -> Data { Data() }
+            func cancelInFlightRequests() async {}
+        }
+
+        final class QuietAudio: CoordinatorAudioIO {
+            var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
+            var isListening = false
+            var isSpeaking = false
+            func requestPermission() async -> Bool { true }
+            func startListening(settings _: CoordinatorSettingsSnapshot) async throws {}
+            func stopListening() async {}
+            func enqueueSpeechSentence(_ _: String, wavData _: Data?) async {}
+            func finishSpeechQueue() async {}
+            func playEarcon(_ _: CoordinatorEarconKind) {}
+            func setVoiceBargeInEnabled(_ _: Bool) {}
+            func stopSpeakingOnly() async {}
+            func cancelAllAudio() async {}
+            func teardownForBackground() async {}
+        }
+
+        let suiteName = "HostDirectHost-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let hostID = UUID()
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        settings.isEnabled = true
+        settings.backendMode = .hostSession
+        settings.hostSessionHostID = hostID
+        settings.hostSessionHarness = .omp
+
+        let bridge = FakeHarnessBridge()
+        let host = Host(id: hostID, name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [hostID]
+
+        let sessionID = ConsoleAgent.ID(hostID: hostID, paneID: "pane-kev-1")
+        let sessionKey = CoordinatorStore.hostSessionKey(for: sessionID)
+        bridge.snapshotsByAgent[sessionID] = [
+            CoordinatorHostSessionSnapshot(status: .idle, isFollowing: true, entries: [], blockedPrompt: nil),
+            CoordinatorHostSessionSnapshot(status: .idle, isFollowing: true, entries: [], blockedPrompt: nil),
+            CoordinatorHostSessionSnapshot(
+                status: .idle,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "Host hello", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "a1", kind: .assistant, text: "Host reply", toolLabel: nil, isRunning: false),
+                ],
+                blockedPrompt: nil),
+        ]
+        bridge.transcriptPageByAgent[sessionID] = CoordinatorTranscriptPage(
+            totalEntries: 2,
+            startIndex: 0,
+            endIndex: 2,
+            hasEarlierOnDisk: false,
+            sourceNote: nil,
+            entries: [
+                CoordinatorTranscriptSnippet(role: "user", text: "Host hello", entryID: "u1"),
+                CoordinatorTranscriptSnippet(role: "assistant", text: "Host reply", entryID: "a1"),
+            ])
+
+        let store = CoordinatorStore(
+            bridge: bridge,
+            settings: settings,
+            audio: QuietAudio(),
+            transport: ScriptedDirectTransport(),
+            memoryStore: CoordinatorMemoryStore(directory: nil, loadExisting: false))
+
+        // 1. Complete a Host turn: both messages must be tagged with sessionKey and entry IDs.
+        await store.sendUserText("Host hello")
+        #expect(store.messages.count == 2)
+        #expect(store.messages[0].hostSessionID == sessionKey)
+        #expect(store.messages[0].hostEntryIDs == ["u1"])
+        #expect(store.messages[1].hostSessionID == sessionKey)
+        #expect(store.messages[1].hostEntryIDs == ["a1"])
+
+        // 2. Switch to Direct Model and complete a Direct turn: must NOT inherit Host tags or IDs!
+        settings.backendMode = .directModel
+        await store.sendUserText("Direct question")
+        #expect(store.messages.count == 4)
+        #expect(store.messages[2].text == "Direct question")
+        #expect(store.messages[2].hostSessionID == nil)
+        #expect(store.messages[2].hostEntryIDs.isEmpty)
+        #expect(store.messages[3].text == "Direct answer stays safe.")
+        #expect(store.messages[3].hostSessionID == nil)
+        #expect(store.messages[3].hostEntryIDs.isEmpty)
+
+        // 3. Switch back to Host and sync: Direct turns MUST survive intact!
+        settings.backendMode = .hostSession
+        await store.syncFromHostSessionIfNeeded()
+        #expect(store.messages.map(\.text) == [
+            "Host hello",
+            "Host reply",
+            "Direct question",
+            "Direct answer stays safe.",
+        ])
+
+        // 4. Clearing conversation while sync is in flight must not restore cleared history.
+        bridge.transcriptLoadHook = { [weak store] in
+            await store?.clearConversation()
+        }
+        await store.syncFromHostSessionIfNeeded()
+        #expect(store.messages.isEmpty)
     }
 
     @Test @MainActor func transcriptSnippetsPreserveSequentialOffsetPagingAndStripSeedPreamble() {
