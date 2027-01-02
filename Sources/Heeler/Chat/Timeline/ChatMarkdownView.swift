@@ -5442,7 +5442,7 @@ final class ChatMarkdownDocumentUIView: UIView {
     }
 }
 
-extension ChatMarkdownDocumentUIView: UIEditMenuInteractionDelegate {
+extension ChatMarkdownDocumentUIView: @MainActor UIEditMenuInteractionDelegate {
     func editMenuInteraction(
         _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
         suggestedActions: [UIMenuElement]
