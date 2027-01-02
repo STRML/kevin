@@ -5,6 +5,239 @@ import Foundation
 enum SwarmPostID: Hashable, Sendable {
     case seq(Int)
     case stream(String)
+
+    var displayLabel: String {
+        switch self {
+        case .seq(let seq): "#\(seq)"
+        case .stream(let id):
+            if let dash = id.firstIndex(of: "-") {
+                "#\(id[id.index(after: dash)...])"
+            } else {
+                "#\(id)"
+            }
+        }
+    }
+
+    var accessibilityKey: String {
+        switch self {
+        case .seq(let seq): String(seq)
+        case .stream(let id): id
+        }
+    }
+}
+
+/// Unified filter for board posts across both Antigravity and CLI room sources.
+enum SwarmPostFilter: Equatable, Hashable, Sendable {
+    case all
+    case done
+    case stall
+    case channel(String)
+    case author(String)
+
+    func matches(_ post: SwarmPost) -> Bool {
+        switch self {
+        case .all:
+            true
+        case .done:
+            post.isDone
+        case .stall:
+            post.isStall
+        case .channel(let name):
+            (post.channel ?? "main") == name
+        case .author(let name):
+            post.author.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    var scopeKey: String {
+        switch self {
+        case .all: "*"
+        case .done: "done"
+        case .stall: "stall"
+        case .channel(let name): "ch:\(name)"
+        case .author(let name): "au:\(name.lowercased())"
+        }
+    }
+
+    struct Option: Identifiable, Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
+            case neutral
+            case done
+            case stall
+            case archivedChannel
+        }
+
+        let filter: SwarmPostFilter
+        let label: String
+        let count: Int?
+        let kind: Kind
+
+        var id: SwarmPostFilter { filter }
+    }
+
+    static func options(
+        posts: [SwarmPost],
+        memberOrder: [String] = [],
+        channelOrder: [(name: String, isArchived: Bool)] = [],
+        includesCountsOnLoaded: Bool = false
+    ) -> [Option] {
+        var result: [Option] = [
+            Option(
+                filter: .all,
+                label: String(localized: "All"),
+                count: includesCountsOnLoaded ? posts.count : nil,
+                kind: .neutral)
+        ]
+
+        var seenChannels: Set<String> = []
+        if !channelOrder.isEmpty {
+            for channel in channelOrder where seenChannels.insert(channel.name).inserted {
+                result.append(
+                    Option(
+                        filter: .channel(channel.name),
+                        label: "#\(channel.name)",
+                        count: nil,
+                        kind: channel.isArchived ? .archivedChannel : .neutral))
+            }
+        } else {
+            var postChannels: [String] = []
+            for post in posts {
+                guard let channel = post.channel, !channel.isEmpty, seenChannels.insert(channel).inserted else { continue }
+                postChannels.append(channel)
+            }
+            if postChannels.count >= 1 {
+                for channel in postChannels.sorted() {
+                    result.append(
+                        Option(filter: .channel(channel), label: "#\(channel)", count: nil, kind: .neutral))
+                }
+            }
+        }
+
+        var doneCount = 0
+        var stallCount = 0
+        var postAuthors: Set<String> = []
+        var authorAppearance: [String] = []
+        for post in posts {
+            if post.isDone { doneCount += 1 }
+            if post.isStall { stallCount += 1 }
+            if !post.author.isEmpty, postAuthors.insert(post.author.lowercased()).inserted {
+                authorAppearance.append(post.author)
+            }
+        }
+        if doneCount > 0 {
+            result.append(Option(filter: .done, label: String(localized: "Done"), count: doneCount, kind: .done))
+        }
+        if stallCount > 0 {
+            result.append(Option(filter: .stall, label: String(localized: "Stall"), count: stallCount, kind: .stall))
+        }
+        if authorAppearance.count >= 2 {
+            var added: Set<String> = []
+            for name in memberOrder + authorAppearance {
+                let key = name.lowercased()
+                if postAuthors.contains(key), added.insert(key).inserted {
+                    result.append(Option(filter: .author(name), label: "@\(name)", count: nil, kind: .neutral))
+                }
+            }
+        }
+
+        return result.count > 1 ? result : []
+    }
+}
+
+/// Neutral source contract shared by the Antigravity swarm sheet and CLI swarm rooms tab.
+@MainActor
+protocol SwarmSource: AnyObject {
+    var id: String { get }
+    var content: SwarmContent { get }
+    var isOffline: Bool { get }
+    var hasSystemAlerts: Bool { get }
+    var activeCount: Int { get }
+    var waitingCount: Int { get }
+    var postCount: Int { get }
+    var hasLoadedPosts: Bool { get }
+    var loadError: String? { get }
+    var canLoadOlderPosts: Bool { get }
+    var isLoadingOlderPosts: Bool { get }
+    var postAccessibilityPrefix: String { get }
+    var availableRecipients: [String] { get }
+    func refresh() async
+    func loadOlderPosts() async
+    func sendMessage(recipients: String, body: String) async throws
+}
+
+/// `SwarmSource` adapter over an Antigravity swarm snapshot.
+@MainActor
+final class AgySwarmSource: SwarmSource {
+    let snapshot: AgySwarmSnapshot
+    let isHostConnected: Bool
+    let content: SwarmContent
+
+    init(snapshot: AgySwarmSnapshot, isHostConnected: Bool) {
+        self.snapshot = snapshot
+        self.isHostConnected = isHostConnected
+        self.content = SwarmContent(agy: snapshot)
+    }
+
+    var id: String { snapshot.id }
+    var isOffline: Bool { !isHostConnected || !snapshot.isLive }
+    var hasSystemAlerts: Bool { snapshot.hasSystemAlerts }
+    var activeCount: Int { snapshot.taskWorkers.count { $0.status == .working } }
+    var waitingCount: Int { snapshot.taskWorkers.count { $0.status == .waiting } }
+    var postCount: Int { snapshot.postCount }
+    var hasLoadedPosts: Bool { true }
+    var loadError: String? { nil }
+    var canLoadOlderPosts: Bool { false }
+    var isLoadingOlderPosts: Bool { false }
+    var postAccessibilityPrefix: String { "chat.swarm.post" }
+    var availableRecipients: [String] { [] }
+    func refresh() async {}
+    func loadOlderPosts() async {}
+    func sendMessage(recipients: String, body: String) async throws {
+        throw SwarmRoomsError.invalidPost
+    }
+}
+
+/// `SwarmSource` adapter over a CLI swarm room (`SwarmHiveStore`), covering both live and archived rooms.
+@MainActor
+final class RoomsSwarmSource: SwarmSource {
+    let store: SwarmHiveStore
+
+    init(store: SwarmHiveStore) {
+        self.store = store
+    }
+
+    var id: String {
+        switch store.source {
+        case .live(let room): "live:\(room)"
+        case .archived(let archiveID): "archived:\(archiveID)"
+        }
+    }
+
+    var content: SwarmContent { SwarmContent(roomStore: store) }
+    var isOffline: Bool { false }
+    var hasSystemAlerts: Bool { (store.hive?.bees ?? []).contains { $0.status == .blocked } }
+    var activeCount: Int { (store.hive?.bees ?? []).count { $0.status == .working } }
+    var waitingCount: Int { (store.hive?.bees ?? []).count { $0.status == .waiting } }
+    var postCount: Int { store.board.posts.count }
+    var hasLoadedPosts: Bool { store.hasLoadedPosts }
+    var loadError: String? { store.postsError }
+    var canLoadOlderPosts: Bool { store.canLoadOlderPosts }
+    var isLoadingOlderPosts: Bool { store.isLoadingOlderPosts }
+    var postAccessibilityPrefix: String { "swarms.board.post" }
+    var availableRecipients: [String] { store.availableRecipients }
+    func refresh() async {
+        if store.isArchived {
+            await store.refreshBoard()
+        } else {
+            async let roster: Void = store.refresh()
+            async let board: Void = store.refreshBoard()
+            _ = await (roster, board)
+        }
+    }
+    func loadOlderPosts() async { _ = await store.loadOlderPosts() }
+    func sendMessage(recipients: String, body: String) async throws {
+        try await store.sendMessage(recipients: recipients, body: body)
+    }
 }
 
 struct SwarmPost: Identifiable, Equatable, Sendable {
@@ -114,6 +347,39 @@ extension SwarmContent {
                     facts: member.facts)
             },
             capabilities: [.overview, .memberPeek, .citations, .filters])
+    }
+
+    /// A CLI swarm room's content projected from `SwarmHiveStore` for both live and archived rooms.
+    @MainActor
+    init(roomStore: SwarmHiveStore) {
+        let bees = roomStore.hive?.bees ?? []
+        let members = bees.map { bee in
+            SwarmMemberCard(
+                id: bee.member.id,
+                name: bee.member.id,
+                conversationID: nil,
+                status: bee.status,
+                isCoordinator: bee.isQueen,
+                isStuck: false,
+                role: bee.member.role,
+                track: bee.member.track,
+                verified: bee.member.verified,
+                model: bee.member.model,
+                task: bee.member.doing.flatMap { $0.isEmpty ? nil : $0 },
+                lastPost: roomStore.latestPosts[bee.member.id].map {
+                    AgySwarmSnapshot.BoardMessage.singleLine($0.body, limit: 240)
+                },
+                facts: bee.member.harness.map { [SwarmMemberFact(label: "Harness", value: $0)] } ?? [])
+        }
+        let capabilities: SwarmCapabilities =
+            roomStore.isArchived
+            ? [.citations, .filters, .olderPosts, .terminal]
+            : [.citations, .filters, .posting, .olderPosts, .liveTail, .terminal]
+        self.init(
+            title: roomStore.room,
+            posts: roomStore.board.posts,
+            members: members,
+            capabilities: capabilities)
     }
 }
 

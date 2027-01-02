@@ -18,6 +18,8 @@ struct SwarmsTabView<TabMenu: View>: View {
     @Environment(\.themeAppearance) private var themeAppearance
     @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
     @State private var keyboard = SwarmBoardKeyboard()
+    @State private var boardNavigationPath: [SwarmPostID] = []
+    @State private var detailBoardModel = SwarmBoardListModel()
 
     init(
         console: ConsoleStore,
@@ -60,53 +62,92 @@ struct SwarmsTabView<TabMenu: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
-                SwarmRoomBar(
-                    source: source, mode: store.effectiveMode(for: hostID), nativeHive: nativeHive(for: hostID),
-                    back: {
-                        if store.isTerminalBoardOpenedFromBoard(for: hostID) {
-                            store.closeTerminalBoard(on: hostID)
+                NavigationStack(path: $boardNavigationPath) {
+                    VStack(spacing: 0) {
+                        SwarmRoomBar(
+                            source: source, mode: store.effectiveMode(for: hostID), nativeHive: nativeHive(for: hostID),
+                            back: {
+                                boardNavigationPath.removeAll()
+                                if store.isTerminalBoardOpenedFromBoard(for: hostID) {
+                                    store.closeTerminalBoard(on: hostID)
+                                } else {
+                                    store.closeRoom(on: hostID)
+                                }
+                            },
+                            setMode: {
+                                boardNavigationPath.removeAll()
+                                store.setMode($0, on: hostID)
+                            },
+                            setNativeHive: { store.setPrefersNativeHive($0, on: hostID) },
+                            openTerminal: store.canOpenTerminalBoard(for: hostID)
+                                ? {
+                                    boardNavigationPath.removeAll()
+                                    store.openTerminalBoardFromAnyMode(on: hostID)
+                                } : nil,
+                            hasHostChoice: store.hosts.count > 1,
+                            menuItems: { hostMenu })
+                        // Only a room that runs in a terminal has a keyboard to control, and a board that ended offers Restart.
+                        if let session = store.session(for: hostID) { terminalControls(session) }
+                        if store.showsNativeHive(for: hostID), case .live(let room) = source,
+                            let hive = store.hiveStore(for: hostID, room: room)
+                        {
+                            // One store for each Host and room, so a room of the same name on another Host
+                            // starts with its own members and an unselected sheet.
+                            SwarmNativeHiveView(
+                                store: hive,
+                                showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) },
+                                showTerminalBoard: { store.openTerminalBoardFromAnyMode(on: hostID) },
+                                isActive: isSelected)
+                                .id(ObjectIdentifier(hive))
+                        } else if store.showsNativeCards(for: hostID), case .live(let room) = source,
+                            let hive = store.hiveStore(for: hostID, room: room)
+                        {
+                            SwarmNativeCardsView(
+                                store: hive,
+                                showTerminalBoard: { store.openTerminalBoardFromAnyMode(on: hostID) },
+                                isActive: isSelected)
+                                .id(ObjectIdentifier(hive))
+                        } else if store.showsNativeBoard(for: hostID),
+                            let hive = store.hiveStore(for: hostID, source: source)
+                        {
+                            SwarmNativeBoardView(
+                                store: hive,
+                                isActive: isSelected,
+                                onOpenPost: { postID in
+                                    boardNavigationPath.append(postID)
+                                },
+                                onOpenTerminal: {
+                                    store.openTerminalBoardFromAnyMode(on: hostID)
+                                })
+                                .id(ObjectIdentifier(hive))
+                        } else if let session = store.session(for: hostID) {
+                            SwarmBoardScreen(
+                                session: session, terminal: terminal, themeAppearance: themeAppearance, keyboard: keyboard)
+                                .id(session.surfaceID)
                         } else {
-                            store.closeRoom(on: hostID)
+                            Color.clear.overlay { ProgressView() }
                         }
-                    },
-                    setMode: { store.setMode($0, on: hostID) },
-                    setNativeHive: { store.setPrefersNativeHive($0, on: hostID) },
-                    openTerminal: store.canOpenTerminalBoard(for: hostID)
-                        ? { store.openTerminalBoardFromAnyMode(on: hostID) } : nil,
-                    hasHostChoice: store.hosts.count > 1,
-                    menuItems: { hostMenu })
-                // Only a room that runs in a terminal has a keyboard to control, and a board that ended offers Restart.
-                if let session = store.session(for: hostID) { terminalControls(session) }
-                if store.showsNativeHive(for: hostID), case .live(let room) = source,
-                    let hive = store.hiveStore(for: hostID, room: room)
-                {
-                    // One store for each Host and room, so a room of the same name on another Host
-                    // starts with its own members and an unselected sheet.
-                    SwarmNativeHiveView(
-                        store: hive,
-                        showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) },
-                        showTerminalBoard: { store.openTerminalBoardFromAnyMode(on: hostID) },
-                        isActive: isSelected)
-                        .id(ObjectIdentifier(hive))
-                } else if store.showsNativeCards(for: hostID), case .live(let room) = source,
-                    let hive = store.hiveStore(for: hostID, room: room)
-                {
-                    SwarmNativeCardsView(
-                        store: hive,
-                        showTerminalBoard: { store.openTerminalBoardFromAnyMode(on: hostID) },
-                        isActive: isSelected)
-                        .id(ObjectIdentifier(hive))
-                } else if store.showsNativeBoard(for: hostID), case .live(let room) = source,
-                    let hive = store.hiveStore(for: hostID, room: room)
-                {
-                    SwarmNativeBoardView(store: hive, isActive: isSelected)
-                        .id(ObjectIdentifier(hive))
-                } else if let session = store.session(for: hostID) {
-                    SwarmBoardScreen(
-                        session: session, terminal: terminal, themeAppearance: themeAppearance, keyboard: keyboard)
-                        .id(session.surfaceID)
-                } else {
-                    Color.clear.overlay { ProgressView() }
+                    }
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: SwarmPostID.self) { postID in
+                        if let hive = store.hiveStore(for: hostID, source: source) {
+                            let scopeID: String = {
+                                switch source {
+                                case .live(let room): "live:\(room)"
+                                case .archived(let id): "archived:\(id)"
+                                }
+                            }()
+                            SwarmPostDetailReader(
+                                scopeID: scopeID,
+                                posts: hive.board.posts,
+                                allKnownIDs: hive.board.knownIDs,
+                                boardModel: detailBoardModel,
+                                initialID: postID,
+                                defaultChannel: nil,
+                                accessibilityPrefix: "swarms.board.post.detail")
+                        }
+                    }
                 }
             } else if !store.visibleHosts.isEmpty {
                 NavigationStack {

@@ -183,7 +183,7 @@ final class ChatSwarmSheetActivity {
 #endif
 
 @MainActor
-private final class ChatSwarmBlockCache<Key: Hashable & Sendable> {
+final class ChatSwarmBlockCache<Key: Hashable & Sendable> {
     private let parser = ChatSwarmMarkdownParser()
     private var scope: String?
     private var blocksByKey: [Key: (text: String, blocks: [ChatMarkdownBlock])] = [:]

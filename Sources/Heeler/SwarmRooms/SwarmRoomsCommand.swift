@@ -25,6 +25,11 @@ enum SwarmRoomsCommand {
         execute("\(inRoom(room)) --json tail -n \(count)")
     }
 
+    /// An archived room's latest posts, one JSON record a line.
+    static func tailArchive(archiveID: String, count: Int) -> String {
+        execute("swarm --json tail -n \(count) --archive=\(HostHelperScript.quote(archiveID))")
+    }
+
     static func stats(room: String, hours: Int = 24) -> String {
         execute("\(inRoom(room)) --json stats --hours \(hours)")
     }

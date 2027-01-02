@@ -1,4 +1,5 @@
 import Foundation
+import HeelerSSH
 import Testing
 
 @testable import Heeler
@@ -94,5 +95,134 @@ struct SwarmRoomBoardTests {
         board.merge([message("18446744073709551615-0"), message("odd"), message("5-0")])
 
         #expect(board.posts.map(\.id) == [.stream("odd"), .stream("5-0"), .stream("18446744073709551615-0")])
+    }
+
+    @Test func structuredCLIFieldsMapTopicKindTimestampAndResolvableCitations() throws {
+        let json1 = #"{"id":"1798848302826-0","from":"coordinator","to":"all","topic":"build","kind":"brief","body":"Kickoff"}"#
+        let json2 = #"{"id":"1798848305000-1","from":"worker","to":"@coordinator","topic":"build","kind":"done","reply_to":"1798848302826-0","body":"Finished 1798848302826-0 and noted 9999999999999-9"}"#
+        let json3 = #"{"id":"1798848309000-2","from":"worker","to":"@coordinator","kind":"stall","body":"Blocked"}"#
+        let m1 = try JSONDecoder().decode(SwarmRoomMessage.self, from: Data(json1.utf8))
+        let m2 = try JSONDecoder().decode(SwarmRoomMessage.self, from: Data(json2.utf8))
+        let m3 = try JSONDecoder().decode(SwarmRoomMessage.self, from: Data(json3.utf8))
+
+        var board = SwarmRoomBoard()
+        board.merge([m1, m2, m3])
+
+        let p1 = board.posts[0]
+        let p2 = board.posts[1]
+        let p3 = board.posts[2]
+        #expect(p1.isBrief && !p1.isDone && !p1.isStall)
+        #expect(p1.channel == "build")
+        #expect(p1.time != nil)
+        #expect(p2.isDone && !p2.isStall && !p2.isBrief)
+        #expect(p2.cited.contains(.stream("1798848302826-0")))
+        #expect(p2.resolvedCitations(in: board.knownIDs) == [.stream("1798848302826-0")])
+        #expect(p3.isStall && !p3.isDone)
+
+        let options = SwarmPostFilter.options(posts: board.posts, includesCountsOnLoaded: true)
+        #expect(options.contains { $0.filter == .done && $0.count == 1 })
+        #expect(options.contains { $0.filter == .stall && $0.count == 1 })
+        #expect(options.contains { $0.filter == .channel("build") })
+    }
+
+    @MainActor
+    @Test func boundedOlderPostExpansionMergesIdempotentlyAndRevertsOnFailure() async throws {
+        let initial = (1...100).map { #"{"id":"1798848300000-\#($0)","from":"a","to":"all","body":"p\#($0)"}"# }
+        let expanded = (1...140).map { #"{"id":"1798848300000-\#($0)","from":"a","to":"all","body":"p\#($0)"}"# }
+        let state = ExpansionRig(initial: initial.joined(separator: "\n"), expanded: expanded.joined(separator: "\n"))
+        let store = SwarmHiveStore(source: .live(room: "alpha"), client: { state.client })
+
+        await store.refreshBoard()
+        #expect(store.board.posts.count == 100)
+        #expect(store.tailLimit == 100)
+        #expect(store.canLoadOlderPosts)
+
+        state.failNext = true
+        let failedAdded = await store.loadOlderPosts()
+        #expect(failedAdded == 0)
+        #expect(store.tailLimit == 100, "failed expansion must restore previous tail limit")
+
+        state.failNext = false
+        let added = await store.loadOlderPosts()
+        #expect(added == 40)
+        #expect(store.tailLimit == 200)
+        #expect(store.board.posts.count == 140)
+        #expect(!store.canLoadOlderPosts, "returned fewer than 200 so no more older posts remain")
+    }
+
+    @MainActor
+    @Test func archivedRoomReadsViaTailArchiveAndRefusesPosting() async throws {
+        let rig = ArchiveRig()
+        let store = SwarmHiveStore(source: .archived(id: "alpha:1798848300000"), client: { rig.client })
+
+        #expect(store.isArchived)
+        #expect(!store.canPost)
+        await store.refreshBoard()
+        #expect(store.board.posts.count == 1)
+        #expect(rig.commands.contains { $0.contains("--archive='alpha:1798848300000'") })
+
+        let content = await MainActor.run { SwarmContent(roomStore: store) }
+        #expect(!content.capabilities.contains(.posting))
+        #expect(!content.capabilities.contains(.liveTail))
+        #expect(content.capabilities.contains(.olderPosts))
+
+        await #expect(throws: SwarmRoomsError.roomUnavailable) {
+            try await store.sendMessage(recipients: "all", body: "blocked")
+        }
+    }
+
+    @MainActor
+    @Test func roomStoreBroadcastsAndTargetsSpecificMembersOverRoomsClient() async throws {
+        let rig = ArchiveRig()
+        let store = SwarmHiveStore(source: .live(room: "alpha"), client: { rig.client })
+
+        try await store.sendMessage(recipients: "@all", body: "hello room")
+        try await store.sendMessage(recipients: "@worker", body: "check status")
+        #expect(rig.commands.contains { $0.contains("--to='all'") })
+        #expect(rig.commands.contains { $0.contains("--to='@worker'") })
+    }
+
+    private final class ExpansionRig: @unchecked Sendable {
+        let initial: String
+        let expanded: String
+        var failNext = false
+        init(initial: String, expanded: String) {
+            self.initial = initial
+            self.expanded = expanded
+        }
+        var client: SwarmRoomsClient {
+            SwarmRoomsClient(
+                execute: { command, _, _ in
+                    if self.failNext {
+                        return SSHExecResult(stdout: Data(), stderr: Data(), exitStatus: 1, reachedEOF: true)
+                    }
+                    let body = command.contains("-n 200") ? self.expanded : self.initial
+                    return SSHExecResult(stdout: Data(body.utf8), stderr: Data(), exitStatus: 0, reachedEOF: true)
+                },
+                openWatch: { _ in throw SwarmRoomsError.notStarted })
+        }
+    }
+
+    private final class ArchiveRig: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var commands: [String] = []
+        var client: SwarmRoomsClient {
+            SwarmRoomsClient(
+                execute: { command, _, _ in
+                    self.lock.withLock { self.commands.append(command) }
+                    if command.contains("--json rooms") {
+                        return SSHExecResult(
+                            stdout: Data(#"[{"room":"alpha","title":"Alpha","present":1,"messages":1}]"#.utf8),
+                            stderr: Data(), exitStatus: 0, reachedEOF: true)
+                    }
+                    if command.contains("--json tail") {
+                        return SSHExecResult(
+                            stdout: Data(#"{"id":"1798848300000-0","from":"a","to":"all","body":"archived post"}"#.utf8),
+                            stderr: Data(), exitStatus: 0, reachedEOF: true)
+                    }
+                    return SSHExecResult(stdout: Data(), stderr: Data(), exitStatus: 0, reachedEOF: true)
+                },
+                openWatch: { _ in throw SwarmRoomsError.notStarted })
+        }
     }
 }
