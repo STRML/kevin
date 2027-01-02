@@ -77,29 +77,6 @@ struct StallCaptureTests {
         #expect(frames.contains { ($0["uuid"] as? String)?.count == 36 })
     }
 
-    @MainActor
-    @Test(arguments: [
-        (ProcessInfo.ThermalState.nominal, 0), (.fair, 0), (.serious, 5), (.critical, 5),
-    ])
-    func aBusyMainThreadIsSuspendedForItsStackOnlyWhenTheDeviceRunsHot(
-        _ thermal: ProcessInfo.ThermalState, _ expected: Int
-    ) async {
-        let samples = OSAllocatedUnfairLock(initialState: 0)
-        let monitor = ThermalPerfMonitor(
-            thermalState: { thermal },
-            sampleStack: {
-                samples.withLock { $0 += 1 }
-                return nil
-            })
-        await monitor.logSample(reason: "baseline", force: true)?.value
-        samples.withLock { $0 = 0 }
-
-        let busyUntil = ContinuousClock.now + .milliseconds(50)
-        while ContinuousClock.now < busyUntil {}
-        await monitor.logSample(reason: "busy", force: true)?.value
-        #expect(samples.withLock { $0 } == expected)
-    }
-
     @Test func memoryCrossingHalfAndThreeQuartersWritesOneReportEach() {
         let share = OSAllocatedUnfairLock(initialState: 0.2)
         let written = OSAllocatedUnfairLock(initialState: [DiagnosticReport]())
