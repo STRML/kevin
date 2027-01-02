@@ -7902,12 +7902,23 @@ extension ConsoleStore {
             variable = nil
         }
 
-        let request: AgentLaunchRequest
+        let builtRequest: AgentLaunchRequest
         do {
-            request = try AgentLaunchBuilder.buildRequest(spec, home: home, accountVariable: variable)
+            builtRequest = try AgentLaunchBuilder.buildRequest(spec, home: home, accountVariable: variable)
         } catch {
             throw TransportError.malformedResponse(error.message)
         }
+        var coordinatorEnv = builtRequest.environment
+        coordinatorEnv["KEVIN_COORDINATOR"] = "1"
+        let request = AgentLaunchRequest(
+            kind: builtRequest.kind,
+            name: builtRequest.name,
+            arguments: builtRequest.arguments,
+            workspaceID: builtRequest.workspaceID,
+            cwd: builtRequest.cwd,
+            tabLabel: builtRequest.tabLabel,
+            environment: coordinatorEnv,
+            executableOverride: builtRequest.executableOverride)
 
         let started: Agent
         if targetWorkspace != nil {

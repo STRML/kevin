@@ -183,6 +183,9 @@ final class CoordinatorStore {
             direct.onSessionCardHighlight = { [weak self] highlight in
                 self?.updateSessionCardHighlight(highlight)
             }
+            harness.priorHistoryProvider = { [weak self] in
+                self?.messages ?? []
+            }
         }
         if let persisted = memoryStore?.loadConversation(), !persisted.isEmpty {
             self.messages = persisted.compactMap { item in
@@ -1838,8 +1841,15 @@ final class CoordinatorStore {
         return harnessBackend?.linkedLiveSession()
     }
 
+    /// Resets the linked Host session's primed flag so the next turn sent to a
+    /// freshly launched session seeds prior visual chat history cleanly.
+    func prepareForFreshHostSession() {
+        harnessBackend?.prepareForFreshSession()
+    }
+
     /// Pulls recent turns from the linked Host Coordinator session so messages typed on
-    /// desktop appear in Kev's mobile Chat view when returning to the screen.
+    /// desktop appear in Kev's mobile Chat view when returning to the screen, while
+    /// preserving any pre-switch in-app conversation history that preceded the Host session.
     func syncFromHostSessionIfNeeded() async {
         guard settings.snapshot.backendMode == .hostSession,
             activeTurnTask == nil,
@@ -1849,11 +1859,47 @@ final class CoordinatorStore {
         else { return }
         let existingPairs = messages.map { ($0.role, $0.text) }
         let syncedPairs = synced.map { ($0.role, $0.text) }
-        guard !Self.pairsEqual(existingPairs, syncedPairs) else { return }
-        messages = synced.map { ConversationMessage(role: $0.role, text: $0.text) }
+        let mergedPairs = Self.mergedHostSessionPairs(existing: existingPairs, synced: syncedPairs)
+        guard !Self.pairsEqual(existingPairs, mergedPairs) else { return }
+        messages = mergedPairs.map { ConversationMessage(role: $0.0, text: $0.1) }
         droppedUntrustedDepth = 0
         trimMessagesIfNeeded()
         persistConversation()
+    }
+
+    /// Merges synced turns from a linked Host session onto existing visual history
+    /// without discarding pre-switch turns when moving into a fresh dedicated session.
+    static func mergedHostSessionPairs(
+        existing: [(ConversationMessage.Role, String)],
+        synced: [(ConversationMessage.Role, String)]
+    ) -> [(ConversationMessage.Role, String)] {
+        guard !existing.isEmpty else { return synced }
+        guard !synced.isEmpty else { return existing }
+        if pairsEqual(existing, synced) { return existing }
+
+        // If the Host session's first message already appears inside `existing`
+        // (for example after switching from Direct Model and sending a first turn),
+        // keep everything before that boundary and replace the suffix with `synced`.
+        let firstSynced = synced[0]
+        if let boundary = existing.lastIndex(where: { $0.0 == firstSynced.0 && $0.1 == firstSynced.1 }) {
+            let prefix = Array(existing[..<boundary])
+            return prefix + synced
+        }
+
+        // If `synced` starts with an older prefix of `existing` (normal growth),
+        // check whether the tail of `existing` overlaps a prefix of `synced`.
+        let maxOverlap = min(existing.count, synced.count)
+        for overlap in stride(from: maxOverlap, through: 1, by: -1) {
+            let existingTail = Array(existing.suffix(overlap))
+            let syncedHead = Array(synced.prefix(overlap))
+            if pairsEqual(existingTail, syncedHead) {
+                return existing + synced.dropFirst(overlap)
+            }
+        }
+
+        // Brand-new Host session whose first turn was typed on desktop: keep the
+        // pre-switch conversation intact and append the new Host turns.
+        return existing + synced
     }
 
     private static func pairsEqual(

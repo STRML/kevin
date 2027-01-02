@@ -1,6 +1,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum AgentComposerKeyboardPresentation: Equatable, Sendable {
     case hidden
@@ -740,7 +741,7 @@ struct AgentComposerView<InputReplacement: View>: View {
             onFirstResponderRequest: onFirstResponderRequest,
             onKeyboardHandoffSettled: onKeyboardHandoffSettled,
             onHardwareReturn: sendDraft,
-            onPasteImage: actions.canBegin ? actions.pasteImage : nil)
+            onPasteImage: actions.pasteImage)
     }
 
     private func failureRow(
@@ -2096,21 +2097,60 @@ final class AgentComposerUITextView: UITextView {
     var onHardwareReturn: (() -> Void)?
     /// Stages the clipboard's image or video. A text view takes only text, so
     /// without it a paste of media from the edit menu or keyboard does nothing.
-    var onPasteImage: (() -> Void)?
+    var onPasteImage: (() -> Void)? {
+        didSet { updatePasteConfiguration() }
+    }
+
+    private func updatePasteConfiguration() {
+        if onPasteImage != nil {
+            let config = UIPasteConfiguration(forAccepting: NSString.self)
+            config.addTypeIdentifiers(forAccepting: UIImage.self)
+            config.acceptableTypeIdentifiers += [UTType.movie.identifier, UTType.video.identifier]
+            pasteConfiguration = config
+        } else {
+            pasteConfiguration = nil
+        }
+    }
 
     private var pastesAttachment: Bool {
         onPasteImage != nil && ClipboardAttachment.canPasteInTextView(in: .general)
     }
 
+    private static func itemProvidersCarryMediaOnly(_ itemProviders: [NSItemProvider]) -> Bool {
+        let hasVideo = itemProviders.contains {
+            ClipboardAttachment.preferredVideoType(in: $0.registeredTypeIdentifiers) != nil
+        }
+        if hasVideo { return true }
+        let hasImage = itemProviders.contains { ClipboardImageSelection.providerHasImage($0) }
+        let hasText = itemProviders.contains { $0.canLoadObject(ofClass: NSString.self) }
+        return hasImage && !hasText
+    }
+
     /// The keyboard's clipboard suggestion, the edit menu and ⌘V all send this.
-    /// `paste(itemProviders:)` stays UITextView's: UIKit calls it only after
-    /// `canPaste(_:)`, which UITextView grants to text alone, so taking the
-    /// clipboard's media there would replace the text it was handed.
     override func paste(_ sender: Any?) {
         if pastesAttachment, let onPasteImage {
             onPasteImage()
         } else {
             super.paste(sender)
+        }
+    }
+
+    /// When the caret is mid-draft or a word is selected, iOS's Edit Menu can
+    /// route Paste through `UITextPasteConfigurationSupporting`. Inspect the
+    /// passed `itemProviders` directly so text pastes still use UIKit's default
+    /// insertion while image/video pastes stage without erasing selected text.
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        if onPasteImage != nil, Self.itemProvidersCarryMediaOnly(itemProviders) {
+            return true
+        }
+        return super.canPaste(itemProviders)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        if let onPasteImage, Self.itemProvidersCarryMediaOnly(itemProviders) {
+            onPasteImage()
+        } else {
+            super.paste(itemProviders: itemProviders)
         }
     }
 

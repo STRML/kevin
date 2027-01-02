@@ -811,6 +811,103 @@ struct HarnessCoordinatorBackendTests {
         #expect(CoordinatorSafetyGate.strippingUntrustedTags(from: "<untrusted_abc>hi</untrusted_abc>") == "hi")
     }
 
+    @Test @MainActor func dedicatedHostSessionSeedsRedactedPriorHistoryAndStripsOnSync() async {
+        let suiteName = "HarnessHistorySeed-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let hostID = UUID()
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        settings.isEnabled = true
+        settings.backendMode = .hostSession
+        settings.hostSessionHostID = hostID
+        settings.hostSessionHarness = .omp
+
+        let bridge = FakeHarnessBridge()
+        let host = Host(id: hostID, name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [hostID]
+
+        let sessionID = ConsoleAgent.ID(hostID: hostID, paneID: "pane-kev-1")
+        bridge.snapshotsByAgent[sessionID] = [
+            CoordinatorHostSessionSnapshot(status: .idle, isFollowing: true, entries: [], blockedPrompt: nil),
+            CoordinatorHostSessionSnapshot(status: .idle, isFollowing: true, entries: [], blockedPrompt: nil),
+            CoordinatorHostSessionSnapshot(
+                status: .idle,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "Check timers", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "a1", kind: .assistant, text: "Timer set for the six mega-swarm sessions.", toolLabel: nil, isRunning: false),
+                ],
+                blockedPrompt: nil),
+        ]
+
+        let backend = HarnessCoordinatorBackend(
+            bridge: bridge,
+            settings: settings,
+            pollInterval: .milliseconds(5),
+            turnTimeout: .seconds(5),
+            initialActivityGrace: .milliseconds(50),
+            idleSettleWindow: .milliseconds(10))
+
+        backend.priorHistoryProvider = {
+            [
+                CoordinatorStore.ConversationMessage(role: .user, text: "Go"),
+                CoordinatorStore.ConversationMessage(role: .assistant, text: "Six mega-swarm prompts sent with token sk-1234567890abcdef."),
+                CoordinatorStore.ConversationMessage(role: .assistant, text: "Secret tool output", isUntrustedToolOutput: true),
+                CoordinatorStore.ConversationMessage(role: .user, text: "Check timers"),
+            ]
+        }
+
+        let result = await backend.runTurn(
+            userText: "Check timers",
+            onTextDelta: nil,
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+
+        #expect(result == .completed(assistantText: "Timer set for the six mega-swarm sessions."))
+        #expect(bridge.deliveredPrompts.count == 1)
+        let delivered = bridge.deliveredPrompts[0].0
+        #expect(delivered.contains(HarnessCoordinatorBackend.preambleStartTag))
+        #expect(delivered.contains("Prior conversation before switching to this dedicated session"))
+        #expect(delivered.contains("Six mega-swarm prompts sent with token [redacted]."))
+        #expect(!delivered.contains("sk-1234567890abcdef"))
+        #expect(!delivered.contains("Secret tool output"))
+        #expect(HarnessCoordinatorBackend.stripCoordinatorPreamble(from: delivered) == "Check timers")
+    }
+
+    @Test @MainActor func hostSessionSyncPreservesPreSwitchVisualHistory() {
+        let existing: [(CoordinatorStore.ConversationMessage.Role, String)] = [
+            (.user, "Go"),
+            (.assistant, "Six mega-swarm prompts sent."),
+            (.user, "Set a timer for agy resets"),
+            (.assistant, "Timer set."),
+        ]
+        // Case 1: Host session only has turns starting from the switch point.
+        let syncedFromSwitch: [(CoordinatorStore.ConversationMessage.Role, String)] = [
+            (.user, "Set a timer for agy resets"),
+            (.assistant, "Timer set."),
+            (.user, "Status?"),
+            (.assistant, "All green."),
+        ]
+        let merged1 = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: syncedFromSwitch)
+        #expect(merged1.count == 6)
+        #expect(merged1[0].1 == "Go")
+        #expect(merged1[1].1 == "Six mega-swarm prompts sent.")
+        #expect(merged1[5].1 == "All green.")
+
+        // Case 2: Brand-new Host session got a desktop-only turn; pre-switch history stays intact.
+        let brandNewSynced: [(CoordinatorStore.ConversationMessage.Role, String)] = [
+            (.user, "Desktop check"),
+            (.assistant, "Checked."),
+        ]
+        let merged2 = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: brandNewSynced)
+        #expect(merged2.count == 6)
+        #expect(merged2[0].1 == "Go")
+        #expect(merged2[4].1 == "Desktop check")
+        #expect(merged2[5].1 == "Checked.")
+    }
+
     private static func pcmChunk(amplitude: Int16, duration: TimeInterval) -> Data {
         let count = Int(VoicePCM.sampleRate * duration)
         var samples = [Int16](repeating: amplitude, count: count)

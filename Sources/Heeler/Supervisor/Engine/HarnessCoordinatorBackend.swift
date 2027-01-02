@@ -17,6 +17,10 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     private var primedSessionIDs: Set<ConsoleAgent.ID> = []
     private var activeRunCancelled = false
     private var activePollTask: Task<Void, Never>?
+    /// Provides prior in-app Coordinator conversation turns so switching from
+    /// Direct Model (or starting a fresh Host session) seeds the new dedicated
+    /// session with redacted context on its first turn.
+    var priorHistoryProvider: (@MainActor () -> [CoordinatorStore.ConversationMessage])?
 
     init(
         bridge: CoordinatorConsoleBridge,
@@ -95,7 +99,13 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
 
     func resetConversation() {
         activeSessionID = nil
+        primedSessionIDs.removeAll()
         settings.setHostSessionPinnedPaneID(nil)
+    }
+
+    func prepareForFreshSession() {
+        activeSessionID = nil
+        primedSessionIDs.removeAll()
     }
 
     func cancelCurrentTurn() async {
@@ -202,13 +212,19 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
         let baselineEntryIDs = Set(baselineSnapshot?.entries.map(\.id) ?? [])
         let baselineCount = baselineSnapshot?.entries.count ?? 0
 
-        // 3. Build prompt (with one-time Coordinator identity context on a brand-new session).
+        // 3. Build prompt (with one-time Coordinator identity + prior history context on a brand-new session).
         let needsPreamble = freshlyLaunched || (!primedSessionIDs.contains(sessionID) && baselineCount == 0)
+        let priorHistory: String? = if needsPreamble, let messages = priorHistoryProvider?() {
+            Self.renderPriorHistory(messages, excludingTrailingUserText: userText)
+        } else {
+            nil
+        }
         let promptToSend = Self.composePrompt(
             userText: userText,
             attachments: attachments,
             settings: snap,
-            includePreamble: needsPreamble)
+            includePreamble: needsPreamble,
+            priorHistory: priorHistory)
 
         onToolActivity(String(localized: "Sending to \(snap.assistantName)..."))
         let delivery = await bridge.deliverAgentPrompt(promptToSend, to: sessionID)
@@ -373,11 +389,52 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     static let preambleStartTag = "[Kevin Coordinator Context]"
     static let preambleEndTag = "[/Kevin Coordinator Context]"
 
+    static let maxSeededHistoryBytes = 16_384
+
+    static func renderPriorHistory(
+        _ messages: [CoordinatorStore.ConversationMessage],
+        excludingTrailingUserText userText: String,
+        maxBytes: Int = maxSeededHistoryBytes
+    ) -> String? {
+        let trimmedCurrent = userText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var slice = ArraySlice(messages)
+        if let last = slice.last,
+            last.role == .user,
+            last.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedCurrent
+        {
+            slice = slice.dropLast()
+        }
+        let rendered: [String] = slice.compactMap { message in
+            guard message.role != .tool else { return nil }
+            let raw: String
+            if message.isUntrustedToolOutput {
+                raw = CoordinatorSafetyGate.redactedUntrustedOutput
+            } else {
+                raw = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !raw.isEmpty else { return nil }
+            let roleLabel = message.role == .user ? "User" : "Coordinator"
+            return "\(roleLabel): \(CoordinatorSecretRedactor.redact(raw))"
+        }
+        guard !rendered.isEmpty else { return nil }
+        // Keep the newest turns that fit within `maxBytes`.
+        var kept: [String] = []
+        var usedBytes = 0
+        for line in rendered.reversed() {
+            let cost = line.utf8.count + (kept.isEmpty ? 0 : 2)
+            if !kept.isEmpty && usedBytes + cost > maxBytes { break }
+            kept.append(line)
+            usedBytes += cost
+        }
+        return kept.reversed().joined(separator: "\n\n")
+    }
+
     static func composePrompt(
         userText: String,
         attachments: [CoordinatorAttachment],
         settings: CoordinatorSettingsSnapshot,
-        includePreamble: Bool
+        includePreamble: Bool,
+        priorHistory: String? = nil
     ) -> String {
         var body = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         let textAttachments = attachments.compactMap { attachment -> String? in
@@ -402,12 +459,18 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
             preambleStartTag,
             "You are \(resolvedName), the user's live Kevin Coordinator session. The user is talking to you from Kevin on mobile/voice (replies are spoken aloud via TTS).",
             "Keep answers radically concise: 1 to 3 short sentences by default unless asked for detail. When listing sessions or status, name only blocked/failing and active items briefly and collapse idle sessions into a count.",
+            "On this Host you can inspect and message sibling sessions using `cmux tree --all`, `cmux read-screen --surface <id>`, `thebees`, and `search-sessions`.",
         ]
         if !personality.isEmpty {
             lines.append("Personality: \(personality)")
         }
         if !instructions.isEmpty {
             lines.append("Standing instructions: \(instructions)")
+        }
+        if let priorHistory, !priorHistory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("")
+            lines.append("Prior conversation before switching to this dedicated session (continue seamlessly from here):")
+            lines.append(priorHistory)
         }
         lines.append(preambleEndTag)
         lines.append("")

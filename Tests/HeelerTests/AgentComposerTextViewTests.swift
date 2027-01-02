@@ -53,4 +53,38 @@ struct ComposerHardwareReturnTests {
             modifierFlags: press.modifiers,
             hasMarkedText: press.hasMarkedText) == press.sends)
     }
+
+    @Test func midDraftAndSelectedRangeImageItemProviderPastesStageWithoutMutatingDraft() {
+        let view = AgentComposerUITextView()
+        view.text = "Hello world from Kevin"
+        var pasteCount = 0
+        view.onPasteImage = { pasteCount += 1 }
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let imageProvider = NSItemProvider(object: image)
+
+        for selection in [NSRange(location: 0, length: 0), NSRange(location: 6, length: 0), NSRange(location: 6, length: 5), NSRange(location: 22, length: 0)] {
+            view.selectedRange = selection
+            #expect(view.canPaste([imageProvider]))
+            view.paste(itemProviders: [imageProvider])
+            #expect(view.text == "Hello world from Kevin")
+            #expect(view.selectedRange == selection)
+        }
+        #expect(pasteCount == 4)
+    }
+
+    @Test func textItemProviderDoesNotTriggerImagePasteHandler() {
+        let view = AgentComposerUITextView()
+        view.text = "Hello world"
+        view.selectedRange = NSRange(location: 5, length: 0)
+        var pasteCount = 0
+        view.onPasteImage = { pasteCount += 1 }
+
+        let textProvider = NSItemProvider(object: " extra" as NSString)
+        view.paste(itemProviders: [textProvider])
+        #expect(pasteCount == 0)
+    }
 }

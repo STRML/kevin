@@ -1041,6 +1041,7 @@ final class CoordinatorController {
         hostSessionLaunchError = nil
         defer { isLaunchingHostSession = false }
         settings.hostSessionPinnedPaneID = nil
+        store.prepareForFreshHostSession()
         let config = HarnessCoordinatorBackend.launchConfig(from: settings.snapshot, hostID: hostID)
         do {
             let launchedID = try await bridge.launchCoordinatorHostSession(config)
