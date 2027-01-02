@@ -197,6 +197,8 @@ struct QuestionForm: Equatable, Sendable {
 struct QuestionFormDraft: Equatable {
     let form: QuestionForm
     private(set) var page = 0
+    /// The question on screen, after those already answered there.
+    private(set) var firstPage = 0
     /// A single-select question's option, by question.
     private(set) var choices: [Int?]
     /// A multi-select question's checked options, by question.
@@ -217,6 +219,26 @@ struct QuestionFormDraft: Equatable {
         choices = form.questions.map { $0.hasPreviews ? 0 : nil }
         selections = [checked] + Array(repeating: [], count: max(0, count - 1))
         texts = Array(repeating: "", count: count)
+    }
+
+    /// Options already checked in the terminal stay checked.
+    init(card: BlockedCard, form: QuestionForm) {
+        let focus = card.dialog.focus.checked
+        let checked = card.dialog.options.filter { $0.role == .answer }.enumerated().compactMap { index, option -> Int? in
+            guard focus.contains(option.ordinal) else { return nil }
+            guard card.dialog.isScrolled, let number = option.number, number > 0 else { return index }
+            return number - 1
+        }
+        self.init(form: form, checked: Set(checked))
+    }
+
+    /// These answers with question `page` on screen, whose earlier ones the
+    /// program already has.
+    func starting(at page: Int) -> Self {
+        var draft = self
+        draft.firstPage = page
+        draft.page = max(draft.page, page)
+        return draft
     }
 
     var question: ChatQuestion { form.questions[page] }
@@ -287,7 +309,27 @@ struct QuestionFormDraft: Equatable {
     }
 
     mutating func go(to target: Int) {
-        guard form.questions.indices.contains(target) else { return }
+        guard form.questions.indices.contains(target), target >= firstPage else { return }
         page = target
+    }
+}
+
+/// What the user filled in for one call's questions, held apart from the
+/// card: a read that loses the dialog, leaving Chat, or a submit that sent
+/// nothing takes the card down and none of the answers.
+struct HeldQuestionForm {
+    /// The card on the first question.
+    let card: BlockedCard
+    var draft: QuestionFormDraft
+    var wasSubmitted = false
+
+    /// The answers for `shown`, when it asks the same call's questions: from
+    /// the first, or after a submit that stopped part way, from the question
+    /// it stopped on.
+    func draft(on shown: BlockedCard) -> QuestionFormDraft? {
+        guard let request = shown.request, request.entryID == card.request?.entryID,
+              request.questions == draft.form.questions else { return nil }
+        let pages = wasSubmitted ? draft.form.questions.indices : 0..<1
+        return pages.first { draft.form.page(shown.dialog, shows: $0) }.map(draft.starting)
     }
 }

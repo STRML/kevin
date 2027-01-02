@@ -66,6 +66,10 @@ final class AnswerDelivery {
     var lastWrite: CmuxAnswerFence?
     var deadline: Task<Void, Never>?
 
+    /// The card stays up with what the user filled in until a key may have
+    /// reached the Agent.
+    var replacesCard: Bool { phase != .answering || mayHaveWritten }
+
     init(_ request: Request) {
         self.request = request
         fingerprint = request.card?.dialog.fingerprint
