@@ -943,10 +943,14 @@ struct ChatMarkdownTests {
         #expect(try colors(in: code("```swift\n\(body)\n```")).count > 1)
         #expect(try colors(in: code("```\n\(body)\n```")) == [.label])
 
-        let linked = try code("```swift\n\(body)\n```", canOpenImages: true)
-        let path = (linked.string as NSString).range(of: "shot.png")
-        let url = try #require(linked.attribute(.link, at: path.location, effectiveRange: nil) as? URL)
-        #expect(ChatImageLink.opening(url)?.path == "/var/empty/shot.png")
+        // Only a line that is a path opens its image; a path quoted inside code stays code.
+        let linked = try code("```swift\n\(body)\n/var/empty/line.png\n```", canOpenImages: true)
+        var links: [String: String] = [:]
+        linked.enumerateAttribute(.link, in: NSRange(location: 0, length: linked.length)) { value, range, _ in
+            guard let url = value as? URL else { return }
+            links[(linked.string as NSString).substring(with: range)] = ChatImageLink.opening(url)?.path
+        }
+        #expect(links == ["/var/empty/line.png": "/var/empty/line.png"])
     }
 
     @Test("A source of exactly 48 KB still parses; one byte more does not")
