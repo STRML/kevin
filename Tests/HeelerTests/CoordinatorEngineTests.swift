@@ -332,6 +332,16 @@ private final class FakeCoordinatorAudio: CoordinatorAudioIO {
         onEvent?(event)
     }
 
+    /// The confirmation prompt waits for the ack before it to finish playing.
+    /// Everything else, the prompt included, is still being spoken.
+    func playOutDispatchAcks() {
+        let ack = CoordinatorSpeechPronunciation.normalizeForSpeech(CoordinatorStore.dispatchAckText)
+        finishSpeechQueueHook = { [weak self] in
+            guard let self, self.enqueuedSentences.last == ack else { return }
+            self.emit(.speechPlaybackFinished)
+        }
+    }
+
     func requestPermission() async -> Bool { permission }
 
     func startListening(settings: CoordinatorSettingsSnapshot) async throws {
@@ -773,8 +783,7 @@ struct CoordinatorEngineTests {
         #expect(snapshot.text.contains("host1"))
         #expect(snapshot.text.contains("ws1"))
         #expect(snapshot.text.contains("a1"))
-        #expect(snapshot.text.contains("agent 1"))
-        #expect(snapshot.text.contains("status: blocked"))
+        #expect(snapshot.text.contains("a1: agent | status: blocked"))
         #expect(snapshot.text.contains("herdrTUI"))
         #expect(snapshot.registry.agents["a1"]?.agentID == agent.id)
         #expect(snapshot.registry.workspaces["ws1"]?.workspace.id == workspace.id)
@@ -789,8 +798,8 @@ struct CoordinatorEngineTests {
             #expect(!combinedTurnOne.contains(marker))
         }
         // World snapshot is attached to the current turn's user message so messages[0] stays KV-cache stable.
-        #expect(!systemPrompt.contains("a1: agent 1"))
-        #expect(combinedTurnOne.contains("a1: agent 1"))
+        #expect(!systemPrompt.contains("a1: agent"))
+        #expect(combinedTurnOne.contains("a1: agent | status: blocked"))
         #expect(combinedTurnOne.contains("host1"))
         #expect(combinedTurnOne.contains("ws1"))
     }
@@ -2562,6 +2571,9 @@ struct CoordinatorEngineTests {
         let watcher = CoordinatorProactiveWatcher(bridge: harness.bridge, isForeground: true)
         #expect(watcher.refresh().isEmpty)
         harness.bridge.agents[0].agent.status = .blocked
+        // Claude Code with no prompt read yet is not announced.
+        #expect(watcher.refresh().isEmpty)
+        harness.bridge.actionQueueItems[0].prompt = ActionQueuePromptSnapshot(state: .loading, readAt: nil)
         #expect(watcher.refresh().count == 1)
         harness.bridge.actionQueueItems[0].prompt = ActionQueuePromptSnapshot(
             state: .generic(
@@ -2868,6 +2880,7 @@ struct CoordinatorEngineTests {
         let first = ambiguous.addAgent(title: "First", paneID: "pane-a", session: makeSession("s1"))
         _ = ambiguous.addAgent(title: "Second", paneID: "pane-b", session: makeSession("s2"))
         let audio2 = FakeCoordinatorAudio()
+        audio2.playOutDispatchAcks()
         let store2 = CoordinatorStore(
             bridge: ambiguous.bridge,
             settings: ambiguous.settings,
@@ -4369,6 +4382,7 @@ struct CoordinatorEngineTests {
         let harness = EngineHarness(confirmationPolicy: .confirmApprovalsAndTaintedWrites)
         let agent = harness.addAgent(title: "Kevin", status: .idle, session: makeSession("s1"))
         let audio = FakeCoordinatorAudio()
+        audio.playOutDispatchAcks()
         let store = CoordinatorStore(
             bridge: harness.bridge,
             settings: harness.settings,
@@ -4419,6 +4433,7 @@ struct CoordinatorEngineTests {
         let harness = EngineHarness(confirmationPolicy: .confirmApprovalsAndTaintedWrites)
         let agent = harness.addAgent(title: "Aeron", status: .idle, session: makeSession("s1"))
         let audio = FakeCoordinatorAudio()
+        audio.playOutDispatchAcks()
         let store = CoordinatorStore(
             bridge: harness.bridge,
             settings: harness.settings,
