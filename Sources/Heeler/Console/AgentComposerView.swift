@@ -233,11 +233,13 @@ struct AgentComposerLinkPresentation: Equatable {
     }
 }
 
-/// Decides whether the Composer shows Chat's leading `/` command menu or falls
-/// through to inline skill suggestions (`$skill`, mid-message `/skill`, etc.).
+/// Decides whether the Composer shows Chat's leading `/` command + snippet
+/// menu, `@file` path completion, or inline skill suggestions (`$skill`,
+/// mid-message `/skill`, etc.).
 enum AgentComposerSuggestionPresentation: Equatable {
     case none
-    case commands([ChatCommand])
+    case commands([ChatCommand], snippets: [Snippet] = [])
+    case files(ChatFileCompletion, paths: [String])
     case skills(SkillSuggestionTrigger)
 
     static func resolve(
@@ -246,19 +248,48 @@ enum AgentComposerSuggestionPresentation: Equatable {
         skillsPhase: SkillsPaneStore.Phase?,
         skillTriggerPrefixes: [String]
     ) -> AgentComposerSuggestionPresentation {
-        if let commandMenu, let matches = ChatCommandMenu.suggestions(for: draft, in: commandMenu) {
-            if !matches.isEmpty {
-                return .commands(matches)
-            }
-            if let skillsPhase {
-                switch skillsPhase {
-                case .loading, .failed:
-                    return .commands(matches)
-                case .idle, .loaded:
-                    return .none
+        resolve(
+            draft: draft,
+            commandMenu: commandMenu,
+            skillsPhase: skillsPhase,
+            skillTriggerPrefixes: skillTriggerPrefixes,
+            snippets: [],
+            filePaths: [])
+    }
+
+    static func resolve(
+        draft: String,
+        commandMenu: [ChatCommand]?,
+        skillsPhase: SkillsPaneStore.Phase?,
+        skillTriggerPrefixes: [String],
+        snippets: [Snippet],
+        filePaths: [String]
+    ) -> AgentComposerSuggestionPresentation {
+        if draft.hasPrefix("/") {
+            let commandMatches = commandMenu.flatMap { ChatCommandMenu.suggestions(for: draft, in: $0) }
+            let snippetMatches = snippets.isEmpty ? nil : ChatSnippetCompletion.matches(for: draft, in: snippets)
+            if commandMatches != nil || snippetMatches != nil {
+                let cmds = commandMatches ?? []
+                let snips = snippetMatches ?? []
+                if !cmds.isEmpty || !snips.isEmpty {
+                    return .commands(cmds, snippets: snips)
                 }
+                if commandMenu != nil, let skillsPhase {
+                    switch skillsPhase {
+                    case .loading, .failed:
+                        return .commands(cmds, snippets: snips)
+                    case .idle, .loaded:
+                        break
+                    }
+                }
+                return .none
             }
-            return .none
+        }
+        if !filePaths.isEmpty, let trigger = ChatFileCompletion.detect(draft: draft) {
+            let matches = trigger.matches(in: filePaths)
+            if !matches.isEmpty {
+                return .files(trigger, paths: matches)
+            }
         }
         if !skillTriggerPrefixes.isEmpty,
            let trigger = SkillSuggestionTrigger.detect(draft: draft, prefixes: skillTriggerPrefixes)
@@ -343,6 +374,12 @@ struct AgentComposerView<InputReplacement: View>: View {
     /// Chat's `/` menu, in place of the inline Skill suggestions; nil
     /// outside Chat.
     var commandMenu: [ChatCommand]? = nil
+    /// Optional snippet catalog enabling `/` snippet completion in the strip.
+    var snippets: SnippetStore? = nil
+    /// Optional static file paths for `@file` completion.
+    var fileCompletionPaths: [String] = []
+    /// Optional lazy provider for `@file` paths so transcript updates never rebuild `AgentComposerView.body`.
+    var fileCompletionProvider: (@MainActor () -> [String])? = nil
     /// Offered beside a refusal the terminal can carry out.
     var openAgentTerminal: (() -> Void)? = nil
     /// Shown in the input's place, above the switcher: Chat's Blocked card.
@@ -595,6 +632,9 @@ struct AgentComposerView<InputReplacement: View>: View {
                 store: store,
                 commandMenu: commandMenu,
                 skills: skills,
+                snippets: snippets,
+                filePaths: fileCompletionPaths,
+                fileCompletionProvider: fileCompletionProvider,
                 dismissal: suggestionDismissal)
         }
     }
@@ -605,6 +645,9 @@ struct AgentComposerView<InputReplacement: View>: View {
             isInputFocused: isInputFocused,
             commandMenu: commandMenu,
             skills: skills,
+            snippets: snippets,
+            filePaths: fileCompletionPaths,
+            fileCompletionProvider: fileCompletionProvider,
             dismissal: suggestionDismissal)
     }
 
@@ -1099,6 +1142,9 @@ extension AgentComposerView where InputReplacement == EmptyView {
         inputMode: AgentInputMode = .composer,
         sendPolicy: ComposerDeliveryPolicy = .terminal,
         commandMenu: [ChatCommand]? = nil,
+        snippets: SnippetStore? = nil,
+        fileCompletionPaths: [String] = [],
+        fileCompletionProvider: (@MainActor () -> [String])? = nil,
         openAgentTerminal: (() -> Void)? = nil,
         focusRequest: Int = 0,
         keyboardDismissRequest: Int = 0,
@@ -1142,6 +1188,9 @@ extension AgentComposerView where InputReplacement == EmptyView {
             inputMode: inputMode,
             sendPolicy: sendPolicy,
             commandMenu: commandMenu,
+            snippets: snippets,
+            fileCompletionPaths: fileCompletionPaths,
+            fileCompletionProvider: fileCompletionProvider,
             openAgentTerminal: openAgentTerminal,
             inputReplacement: nil,
             focusRequest: focusRequest,
@@ -1168,28 +1217,47 @@ private struct ComposerSuggestionsSlot: View {
     let isInputFocused: Bool
     let commandMenu: [ChatCommand]?
     let skills: SkillsPaneStore?
+    let snippets: SnippetStore?
+    let filePaths: [String]
+    let fileCompletionProvider: (@MainActor () -> [String])?
     let dismissal: ComposerSuggestionDismissal
 
     private var presentation: AgentComposerSuggestionPresentation {
-        AgentComposerSuggestionPresentation.resolve(
+        let resolvedFiles = fileCompletionProvider?() ?? filePaths
+        return AgentComposerSuggestionPresentation.resolve(
             draft: store.draft,
             commandMenu: commandMenu,
             skillsPhase: skills?.phase,
-            skillTriggerPrefixes: skills?.triggerPrefixes ?? [])
+            skillTriggerPrefixes: skills?.triggerPrefixes ?? [],
+            snippets: snippets?.snippets ?? [],
+            filePaths: resolvedFiles)
     }
 
     var body: some View {
         if isInputFocused, !dismissal.isDismissed {
             switch presentation {
-            case .commands(let commands):
+            case .commands(let commands, let matchedSnippets):
                 ChatCommandSuggestions(
                     commands: commands,
+                    snippets: matchedSnippets,
                     skillsPhase: skills?.phase,
                     onRetrySkills: skills.map { store in
                         { Task { await store.refresh() } }
                     },
                     onSelect: { command in
                         store.replaceDraft(with: "/\(command.name) ")
+                    },
+                    onSelectSnippet: { snippet in
+                        store.replaceDraft(with: snippet.body)
+                    },
+                    onDismiss: { dismissal.isDismissed = true })
+            case .files(let trigger, let paths):
+                ChatFilePathSuggestions(
+                    trigger: trigger,
+                    paths: paths,
+                    onSelect: { path in
+                        store.replaceTrailingToken(
+                            trigger.token, with: ChatFileCompletion.insertionText(for: path))
                     },
                     onDismiss: { dismissal.isDismissed = true })
             case .skills(let trigger):
@@ -1216,6 +1284,9 @@ private struct ComposerSuggestionsDraftObserver: View {
     let store: AgentComposerStore
     let commandMenu: [ChatCommand]?
     let skills: SkillsPaneStore?
+    let snippets: SnippetStore?
+    let filePaths: [String]
+    let fileCompletionProvider: (@MainActor () -> [String])?
     let dismissal: ComposerSuggestionDismissal
 
     var body: some View {
@@ -1227,12 +1298,16 @@ private struct ComposerSuggestionsDraftObserver: View {
     }
 
     private func resetDismissalIfNeeded(for draft: String) {
-        let hasActiveTrigger =
+        let resolvedFiles = fileCompletionProvider?() ?? filePaths
+        let hasSlashTrigger =
             (commandMenu.flatMap { ChatCommandMenu.suggestions(for: draft, in: $0) } != nil)
-            || (skills.flatMap { SkillSuggestionTrigger.detect(draft: draft, prefixes: $0.triggerPrefixes) } != nil)
+            || (snippets.flatMap { ChatSnippetCompletion.matches(for: draft, in: $0.snippets) } != nil)
+        let hasFileTrigger = !resolvedFiles.isEmpty && ChatFileCompletion.detect(draft: draft) != nil
+        let hasSkillTrigger = skills.flatMap { SkillSuggestionTrigger.detect(draft: draft, prefixes: $0.triggerPrefixes) } != nil
+        let hasActiveTrigger = hasSlashTrigger || hasFileTrigger || hasSkillTrigger
         if !hasActiveTrigger {
             dismissal.isDismissed = false
-        } else if !dismissal.isDismissed, let skills {
+        } else if !dismissal.isDismissed, (commandMenu != nil && hasSlashTrigger) || hasSkillTrigger, let skills {
             // Typing the prefix is the pane-selection moment: load once,
             // then reuse (the ConsoleStore caches underneath).
             Task { await skills.loadIfNeeded() }

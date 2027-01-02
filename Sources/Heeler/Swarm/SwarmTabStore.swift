@@ -19,7 +19,7 @@ final class SwarmTabStore {
 
     private struct HiveKey: Hashable {
         let hostID: UUID
-        let room: String
+        let source: SwarmRoomSource
     }
 
     private static let retryDelays: [Duration] = [.seconds(3), .seconds(10)]
@@ -103,14 +103,15 @@ final class SwarmTabStore {
     func openRoom(for hostID: UUID) -> SwarmRoomSource? { opened[hostID] }
 
     /// Whether the open room is drawn by the app's own hive rather than the CLI's, so no
-    /// terminal runs for it: a live room in Hive mode, unless the terminal hive was asked for.
+    /// terminal runs for it: a live room in Hive mode, unless the terminal hive or terminal board was asked for.
     func showsNativeHive(for hostID: UUID) -> Bool {
-        guard mode == .hive, prefersNativeHive, case .live? = opened[hostID] else { return false }
+        guard !hasTerminalBoard(on: hostID), mode == .hive, prefersNativeHive, case .live? = opened[hostID] else {
+            return false
+        }
         return true
     }
 
-    /// How the open room is shown: the chosen mode, except that an archived room is read only through the
-    /// CLI's board, whatever mode was saved for live rooms.
+    /// How the open room is shown: the chosen mode, except that an archived room has no roster, so it stays on Board.
     func effectiveMode(for hostID: UUID) -> SwarmViewMode {
         if case .archived? = opened[hostID] { return .board }
         return mode
@@ -119,34 +120,40 @@ final class SwarmTabStore {
     /// Whether the open room is drawn as the app's own cards, one for each member: a live room in
     /// Cards mode. The CLI's cards are the same screen as its board, so the app draws these.
     func showsNativeCards(for hostID: UUID) -> Bool {
-        guard mode == .cards, case .live? = opened[hostID] else { return false }
+        guard !hasTerminalBoard(on: hostID), mode == .cards, case .live? = opened[hostID] else { return false }
         return true
     }
 
-    /// Board mode always opens the swarm CLI's native terminal board (`swarm board`)
-    /// directly so users get the full terminal TUI without an intermediate list.
+    /// Board mode opens the unified native Markdown board for both live and archived rooms.
+    /// The interactive PTY `swarm board` stays available via "Open in terminal".
     func showsNativeBoard(for hostID: UUID) -> Bool {
-        false
+        guard !hasTerminalBoard(on: hostID), effectiveMode(for: hostID) == .board, opened[hostID] != nil else {
+            return false
+        }
+        return true
     }
 
-    /// Whether Open in terminal has somewhere to go: a live room not already on the terminal board.
+    /// Whether Open in terminal has somewhere to go: an open room not currently showing the terminal board.
     func canOpenTerminalBoard(for hostID: UUID) -> Bool {
-        guard case .live? = opened[hostID] else { return false }
-        return mode != .board
+        guard opened[hostID] != nil else { return false }
+        return !hasTerminalBoard(on: hostID)
     }
 
-    /// Open in terminal from whatever the room shows: switch to Board (the terminal TUI).
+    /// Open in terminal from whatever the room shows: opens the PTY board for this room while keeping
+    /// Back returning to the native view.
     func openTerminalBoardFromAnyMode(on hostID: UUID) {
-        if mode != .board {
-            setMode(.board, on: hostID)
-        } else if let source = opened[hostID] {
-            show(source, on: hostID)
+        guard let source = opened[hostID] else { return }
+        let previous = terminalBoards[hostID]
+        terminalBoards[hostID] = source
+        if show(source, on: hostID) == nil {
+            terminalBoards[hostID] = previous
         }
     }
 
-    /// Board mode is directly the terminal board, so Back always returns to the room list.
+    /// True when the interactive terminal board was launched from the native Board/Members/Hive view,
+    /// so Back returns to the native room instead of exiting to the room picker.
     func isTerminalBoardOpenedFromBoard(for hostID: UUID) -> Bool {
-        false
+        hasTerminalBoard(on: hostID)
     }
 
     /// The terminal board was asked for this very room, not an earlier one on the Host.
@@ -191,8 +198,12 @@ final class SwarmTabStore {
 
     /// Open in terminal: the CLI's board in place of the app's own Board.
     func openTerminalBoard(on hostID: UUID) {
-        terminalBoards[hostID] = opened[hostID]
-        if let source = opened[hostID] { show(source, on: hostID) }
+        guard let source = opened[hostID] else { return }
+        let previous = terminalBoards[hostID]
+        terminalBoards[hostID] = source
+        if show(source, on: hostID) == nil {
+            terminalBoards[hostID] = previous
+        }
     }
 
     /// Back from the terminal board to the app's own Board.
@@ -218,7 +229,7 @@ final class SwarmTabStore {
         mode = next
         defaults.set(next.rawValue, forKey: Self.modeKey)
         for other in opened.keys where other != hostID {
-            if showsNativeHive(for: other) || showsNativeCards(for: other) {
+            if showsNativeHive(for: other) || showsNativeCards(for: other) || showsNativeBoard(for: other) {
                 sessions.removeValue(forKey: other)?.stop()
             }
         }
@@ -227,12 +238,13 @@ final class SwarmTabStore {
 
     /// The CLI's terminal hive in place of the app's own, or back.
     func setPrefersNativeHive(_ prefers: Bool, on hostID: UUID) {
+        terminalBoards[hostID] = nil
         prefersNativeHive = prefers
         defaults.set(prefers, forKey: Self.nativeHiveKey)
         if let source = opened[hostID] { show(source, on: hostID) }
     }
 
-    /// Puts the room on screen the way the mode asks: the app's hive and cards run no terminal.
+    /// Puts the room on screen the way the mode asks: the app's hive, cards and native board run no terminal.
     @discardableResult
     private func show(_ source: SwarmRoomSource, on hostID: UUID) -> SwarmTerminalStore? {
         opened[hostID] = source
@@ -241,7 +253,8 @@ final class SwarmTabStore {
             sessions.removeValue(forKey: hostID)?.stop()
             return nil
         }
-        guard let launch = SwarmBoardLaunch(source: source, mode: effectiveMode(for: hostID)) else { return nil }
+        let launchMode: SwarmViewMode = hasTerminalBoard(on: hostID) ? .board : effectiveMode(for: hostID)
+        guard let launch = SwarmBoardLaunch(source: source, mode: launchMode) else { return nil }
         return startSession(for: hostID, launch: launch)
     }
 
@@ -280,13 +293,19 @@ final class SwarmTabStore {
         }
     }
 
-    /// The native hive's members for one room on one Host, made on first use and kept while that
+    /// The native store for one live room on one Host, made on first use and kept while that
     /// room is open. Another Host's room of the same name is another store.
     func hiveStore(for hostID: UUID, room: String) -> SwarmHiveStore? {
-        let key = HiveKey(hostID: hostID, room: room)
+        hiveStore(for: hostID, source: .live(room: room))
+    }
+
+    /// The native store for one live or archived room on one Host, made on first use and kept
+    /// while that room is open.
+    func hiveStore(for hostID: UUID, source: SwarmRoomSource) -> SwarmHiveStore? {
+        let key = HiveKey(hostID: hostID, source: source)
         if let existing = hives[key] { return existing }
         guard let roomsClient else { return nil }
-        let made = SwarmHiveStore(room: room, client: { try await roomsClient(hostID) })
+        let made = SwarmHiveStore(source: source, client: { try await roomsClient(hostID) })
         hives[key] = made
         return made
     }
@@ -346,7 +365,9 @@ final class SwarmTabStore {
                 answers[id] = present
                 if !present {
                     sessions.removeValue(forKey: id)?.stop()
+                    terminalBoards[id] = nil
                     opened[id] = nil
+                    for key in Array(hives.keys) where key.hostID == id { hives[key] = nil }
                 }
                 return
             } catch {

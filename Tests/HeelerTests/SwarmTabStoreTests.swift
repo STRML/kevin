@@ -322,18 +322,19 @@ struct SwarmTabStoreTests {
         #expect(store.session(for: one) == nil)
     }
 
-    @Test func switchingModeRelaunchesTheSameRoomWithTheNewSubcommandAndIsRemembered() async {
+    @Test func switchingModeOpensNativeBoardAndTerminalBoardIsExplicitAndRemembered() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let defaults = Self.terminalDefaults()
         let store = makeSessionStore(probe, defaults: defaults)
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
-        let hive = store.open(.live(room: "alpha"), on: one)
+        _ = store.open(.live(room: "alpha"), on: one)
         store.setMode(.board, on: one)
-        #expect(!store.showsNativeBoard(for: one))
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
+        store.openTerminalBoard(on: one)
         let board = store.session(for: one)
-        #expect(board !== hive)
         #expect(board?.launch.arguments == "--room=alpha board --bell")
         let reopened = makeSessionStore(probe, defaults: defaults)
         #expect(reopened.mode == .board)
@@ -349,8 +350,9 @@ struct SwarmTabStoreTests {
         store.setMode(.board, on: one)
         #expect(store.session(for: one) == nil)
         let session = store.open(.live(room: "alpha"), on: one)
-        #expect(!store.showsNativeBoard(for: one))
-        #expect(session != nil)
+        #expect(store.showsNativeBoard(for: one))
+        #expect(session == nil)
+        store.openTerminalBoard(on: one)
         #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
     }
 
@@ -367,6 +369,7 @@ struct SwarmTabStoreTests {
         #expect(store.session(for: one) == nil)
         store.setMode(.board, on: one)
         #expect(!store.showsNativeHive(for: one))
+        #expect(store.showsNativeBoard(for: one))
         store.openTerminalBoard(on: one)
         #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
         store.setMode(.hive, on: one)
@@ -374,11 +377,14 @@ struct SwarmTabStoreTests {
         #expect(store.session(for: one) == nil)
         store.open(.archived(id: "alpha:1796175854991"), on: one)
         #expect(!store.showsNativeHive(for: one))
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
+        store.openTerminalBoard(on: one)
         #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
         #expect(store.mode == .hive)
     }
 
-    @Test func cardsAreTheAppsOwnViewAndBoardIsTheCLIsSoTheTwoNeverShowTheSameScreen() async {
+    @Test func cardsAndBoardAreNativeViewsAndTerminalBoardIsExplicit() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -395,6 +401,10 @@ struct SwarmTabStoreTests {
 
         store.setMode(.board, on: one)
         #expect(!store.showsNativeCards(for: one))
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
+
+        store.openTerminalBoard(on: one)
         #expect(!store.showsNativeBoard(for: one))
         #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
 
@@ -403,7 +413,7 @@ struct SwarmTabStoreTests {
         #expect(makeSessionStore(probe, defaults: defaults).mode == .cards)
     }
 
-    @Test func anArchivedRoomHasNoRosterToDrawSoCardsShowTheBoardAndTheLiveRoomKeepsCards() async {
+    @Test func anArchivedRoomHasNoRosterSoItShowsNativeBoardReadOnlyAndKeepsTheTerminalOption() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -414,13 +424,16 @@ struct SwarmTabStoreTests {
         #expect(!store.showsNativeCards(for: one))
         #expect(store.effectiveMode(for: one) == .board)
         #expect(store.mode == .cards)
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
+        store.openTerminalBoard(on: one)
         #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
         store.open(.live(room: "alpha"), on: one)
         #expect(store.effectiveMode(for: one) == .cards)
         #expect(store.showsNativeCards(for: one))
     }
 
-    @Test func boardDirectlyLaunchesTheTerminalBoardAndLeavingTheModeOrRoomEndsIt() async {
+    @Test func boardOpensNativeFirstAndTerminalBoardReturnsToNativeBoardOnBack() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -428,20 +441,31 @@ struct SwarmTabStoreTests {
         await store.waitForProbes()
         store.setMode(.board, on: one)
         store.open(.live(room: "alpha"), on: one)
-        #expect(!store.showsNativeBoard(for: one))
+        #expect(store.showsNativeBoard(for: one))
         #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.session(for: one) == nil)
+
+        store.openTerminalBoard(on: one)
+        #expect(!store.showsNativeBoard(for: one))
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
         #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+
+        store.closeTerminalBoard(on: one)
+        #expect(store.showsNativeBoard(for: one))
+        #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.session(for: one) == nil)
 
         store.setMode(.cards, on: one)
         #expect(store.showsNativeCards(for: one))
         #expect(store.session(for: one) == nil)
         store.setMode(.board, on: one)
-        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
 
         store.closeRoom(on: one)
         #expect(store.session(for: one) == nil)
         store.open(.live(room: "alpha"), on: one)
-        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        #expect(store.showsNativeBoard(for: one))
     }
 
     @Test func closingARoomDropsItsStoreSoReopeningItStartsWithAnEmptyBoardAndAVisitedRoomIsNotKept() async {
@@ -465,7 +489,7 @@ struct SwarmTabStoreTests {
         #expect(beta !== again)
     }
 
-    @Test func openingAnotherRoomOnBoardSwitchesTheTerminalBoardToThatRoom() async {
+    @Test func openingAnotherRoomOnBoardSwitchesTheNativeBoardAndEndsAnyTerminalBoard() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -473,13 +497,18 @@ struct SwarmTabStoreTests {
         await store.waitForProbes()
         store.setMode(.board, on: one)
         store.open(.live(room: "alpha"), on: one)
+        store.openTerminalBoard(on: one)
         #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
 
         store.open(.live(room: "beta"), on: one)
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
+        store.openTerminalBoard(on: one)
         #expect(store.session(for: one)?.launch.arguments == "--room=beta board --bell")
 
         store.open(.live(room: "alpha"), on: one)
-        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
     }
 
     @Test func aModeChangeOnOneHostEndsEveryHostsTerminalBoardBecauseTheModeIsShared() async {
@@ -492,17 +521,20 @@ struct SwarmTabStoreTests {
         store.setMode(.board, on: one)
         store.open(.live(room: "alpha"), on: one)
         store.open(.live(room: "alpha"), on: two)
+        store.openTerminalBoard(on: one)
+        store.openTerminalBoard(on: two)
 
         #expect(store.session(for: two) != nil)
         store.setMode(.cards, on: one)
         #expect(store.session(for: one) == nil)
+        #expect(store.session(for: two) == nil)
         store.setMode(.board, on: one)
 
-        #expect(!store.showsNativeBoard(for: one))
-        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.session(for: one) == nil)
     }
 
-    @Test func openInTerminalIsOfferedForALiveRoomNotAlreadyOnBoardAndGoesToBoardFromAnyMode() async {
+    @Test func openInTerminalIsOfferedFromAnyNativeModeIncludingArchiveAndReturnsOnBack() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -514,16 +546,23 @@ struct SwarmTabStoreTests {
         store.open(.live(room: "alpha"), on: one)
         #expect(store.canOpenTerminalBoard(for: one))
         store.openTerminalBoardFromAnyMode(on: one)
-        #expect(store.mode == .board)
-        #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.mode == .cards)
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
         #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
         #expect(!store.canOpenTerminalBoard(for: one), "already on the terminal board")
 
+        store.closeTerminalBoard(on: one)
+        #expect(store.showsNativeCards(for: one))
+        #expect(store.session(for: one) == nil)
+
         store.open(.archived(id: "alpha:1796175854991"), on: one)
-        #expect(!store.canOpenTerminalBoard(for: one), "an archive only has the terminal board")
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.canOpenTerminalBoard(for: one), "archived rooms can also open the terminal board")
+        store.openTerminalBoardFromAnyMode(on: one)
+        #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
     }
 
-    @Test func anArchivedRoomIsNeverTheNativeBoardAndKeepsTheTerminalBoard() async {
+    @Test func anArchivedRoomOpensTheNativeBoardAndStillSupportsTerminalBoardFallback() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -532,8 +571,13 @@ struct SwarmTabStoreTests {
         store.setMode(.board, on: one)
         store.open(.archived(id: "alpha:1796175854991"), on: one)
 
-        #expect(!store.showsNativeBoard(for: one))
+        #expect(store.showsNativeBoard(for: one))
         #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.session(for: one) == nil)
+
+        store.openTerminalBoard(on: one)
+        #expect(!store.showsNativeBoard(for: one))
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
         #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
     }
 
@@ -689,6 +733,39 @@ struct SwarmTabStoreTests {
         store.clearAllBells()
         #expect(store.unseenBells == 0)
         #expect(first?.bellCount == 0)
+    }
+
+    @Test func chaosTerminalBoardStateClearsOnMissingCLIAndPrefersNativeHiveAndFailingMakeSession() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+
+        store.open(.live(room: "alpha"), on: one)
+        store.setPrefersNativeHive(false, on: one)
+        #expect(store.canOpenTerminalBoard(for: one), "terminal hive is not the terminal board")
+        store.openTerminalBoardFromAnyMode(on: one)
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
+
+        store.setPrefersNativeHive(false, on: one)
+        #expect(!store.isTerminalBoardOpenedFromBoard(for: one), "switching hive mode clears terminalBoards")
+
+        store.openTerminalBoardFromAnyMode(on: one)
+        probe.answer(one, .success(false))
+        store.update([connection(one, "a", generation: 2)])
+        await store.waitForProbes()
+        #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.openRoom(for: one) == nil)
+
+        let noSessionStore = SwarmTabStore(
+            probe: { _ in true },
+            defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        noSessionStore.update([connection(one, "a", generation: 1)])
+        await noSessionStore.waitForProbes()
+        noSessionStore.open(.live(room: "alpha"), on: one)
+        noSessionStore.openTerminalBoardFromAnyMode(on: one)
+        #expect(!noSessionStore.isTerminalBoardOpenedFromBoard(for: one), "failed startSession must not stick terminalBoards")
     }
 
     @Test func visibleHostsDefaultsToAllMachinesAndSupportsSingleHostFilter() async {

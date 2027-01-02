@@ -50,49 +50,15 @@ private struct ChatSwarmHeaderStatusBar: View, Equatable {
     let summary: ChatSwarmHeaderSummary
 
     var body: some View {
-        HStack(spacing: 8) {
-            ChatSwarmStatusDots(statuses: summary.dotStatuses)
-                .grayscale(summary.isOffline ? 1 : 0)
-                .opacity(summary.isOffline ? 0.5 : 1)
-
-            Text(
-                verbatim: headerSummaryText(
-                    active: summary.activeCount,
-                    waiting: summary.waitingCount,
-                    posts: summary.postCount)
-            )
-            .font(.footnote.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-
-            Spacer(minLength: 0)
-
-            if summary.isOffline {
-                Text("Offline")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(ChatBackgroundWorkPalette.statusInk(.stopped))
-            } else if summary.hasSystemAlerts {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .accessibilityHidden(true)
-                    Text("Needs attention")
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(ChatBackgroundWorkPalette.statusInk(.failed))
-            }
-        }
-    }
-
-    private func headerSummaryText(active: Int, waiting: Int, posts: Int) -> String {
-        var parts: [String] = []
-        if active > 0 {
-            parts.append(String(localized: "\(active) active"))
-        }
-        if waiting > 0 {
-            parts.append(String(localized: "\(waiting) waiting"))
-        }
-        parts.append("#\(posts)")
-        return parts.joined(separator: " · ")
+        SwarmHeaderStatusBarView(
+            summary: SwarmHeaderStatusSummary(
+                activeCount: summary.activeCount,
+                waitingCount: summary.waitingCount,
+                postCount: summary.postCount,
+                isOffline: summary.isOffline,
+                isArchived: false,
+                hasSystemAlerts: summary.hasSystemAlerts,
+                dotStatuses: summary.dotStatuses))
     }
 }
 
@@ -332,67 +298,11 @@ struct ChatSwarmSheet: View {
         return swarm.boardPosts.filter { selectedFilter.matches($0) }
     }
 
-    private func boardFilterBar(options: [ChatSwarmBoardFilter.Option]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(options) { @Sendable option in
-                    MainActorContent {
-                        filterChip(option)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
-        }
-    }
-
-    private func filterChip(_ option: ChatSwarmBoardFilter.Option) -> some View {
-        let isSelected = selectedFilter == option.filter
-        let ink: Color =
-            switch option.kind {
-            case .done:
-                isSelected ? ChatBackgroundWorkPalette.statusInk(.completed) : ChatBackgroundWorkPalette.statusInk(.completed)
-            case .stall:
-                ChatBackgroundWorkPalette.statusInk(.failed)
-            case .archivedChannel:
-                isSelected ? .primary : Color(uiColor: .tertiaryLabel)
-            case .neutral:
-                isSelected ? .primary : .secondary
-            }
-        let fill: Color =
-            switch option.kind {
-            case .done where isSelected:
-                ChatBackgroundWorkPalette.statusInk(.completed).opacity(0.18)
-            case .stall where isSelected:
-                ChatBackgroundWorkPalette.statusInk(.failed).opacity(0.18)
-            default:
-                isSelected ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06)
-            }
-
-        return Button {
-            selectedFilter = option.filter
-        } label: {
-            HStack(spacing: 4) {
-                if option.kind == .done {
-                    Image(systemName: "checkmark")
-                        .font(.caption2.weight(.bold))
-                        .accessibilityHidden(true)
-                } else if option.kind == .stall {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.caption2.weight(.bold))
-                        .accessibilityHidden(true)
-                }
-                Text(verbatim: option.count.map { "\(option.label) (\($0))" } ?? option.label)
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(ink)
-            .padding(.horizontal, 11)
-            .frame(minHeight: 30)
-            .background(Capsule().fill(fill))
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    private func boardFilterBar(options: [SwarmPostFilter.Option]) -> some View {
+        SwarmPostFilterBar(
+            options: options,
+            selection: selectedFilter,
+            onSelect: { selectedFilter = $0 })
     }
 
     private func openPost(_ seq: Int) {
@@ -817,24 +727,7 @@ extension AgySwarmSnapshot.Member {
 }
 
 /// What a post reports of its work: that it is done, or that it stalled.
-private struct ChatSwarmPostMark: View {
-    let isDone: Bool
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: isDone ? "checkmark" : "exclamationmark.triangle")
-                .accessibilityHidden(true)
-            if isDone {
-                Text("Done")
-            } else {
-                Text("Stall")
-            }
-        }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(ChatBackgroundWorkPalette.statusInk(isDone ? .completed : .failed))
-        .fixedSize()
-    }
-}
+private typealias ChatSwarmPostMark = SwarmPostMark
 
 /// One of the counts that head the Overview where nothing narrates it.
 private struct ChatSwarmStat: View {

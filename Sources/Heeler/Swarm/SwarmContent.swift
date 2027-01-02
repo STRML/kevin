@@ -5,6 +5,133 @@ import Foundation
 enum SwarmPostID: Hashable, Sendable {
     case seq(Int)
     case stream(String)
+
+    var displayLabel: String {
+        switch self {
+        case .seq(let seq):
+            return "#\(seq)"
+        case .stream(let id):
+            if let dash = id.firstIndex(of: "-") {
+                let ms = id[..<dash]
+                let seq = id[id.index(after: dash)...]
+                if ms.count >= 10 {
+                    let tail = ms.suffix(6)
+                    return seq == "0" ? "#\(tail)" : "#\(tail)-\(seq)"
+                }
+            }
+            return "#\(id)"
+        }
+    }
+
+    var accessibilityKey: String {
+        switch self {
+        case .seq(let seq): String(seq)
+        case .stream(let id): id
+        }
+    }
+}
+
+/// Unified filter for board posts across both Antigravity and CLI room sources.
+enum SwarmPostFilter: Equatable, Hashable, Sendable {
+    case all
+    case done
+    case stall
+    case channel(String)
+    case author(String)
+
+    func matches(_ post: SwarmPost) -> Bool {
+        switch self {
+        case .all:
+            true
+        case .done:
+            post.isDone
+        case .stall:
+            post.isStall
+        case .channel(let name):
+            (post.channel ?? "main") == name
+        case .author(let name):
+            post.author.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    var scopeKey: String {
+        switch self {
+        case .all: "*"
+        case .done: "done"
+        case .stall: "stall"
+        case .channel(let name): "ch:\(name)"
+        case .author(let name): "au:\(name.lowercased())"
+        }
+    }
+
+    struct Option: Identifiable, Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
+            case neutral
+            case done
+            case stall
+            case archivedChannel
+        }
+
+        let filter: SwarmPostFilter
+        let label: String
+        let count: Int?
+        let kind: Kind
+
+        var id: SwarmPostFilter { filter }
+    }
+
+    static func options(
+        posts: [SwarmPost],
+        memberOrder: [String] = [],
+        includesCountsOnLoaded: Bool = false
+    ) -> [Option] {
+        var result: [Option] = [
+            Option(
+                filter: .all,
+                label: String(localized: "All"),
+                count: includesCountsOnLoaded ? posts.count : nil,
+                kind: .neutral)
+        ]
+
+        var seenChannels: Set<String> = []
+        var postChannels: [String] = []
+        for post in posts {
+            guard let channel = post.channel, !channel.isEmpty, seenChannels.insert(channel).inserted else { continue }
+            postChannels.append(channel)
+        }
+        for channel in postChannels.sorted() {
+            result.append(Option(filter: .channel(channel), label: "#\(channel)", count: nil, kind: .neutral))
+        }
+
+        var doneCount = 0
+        var stallCount = 0
+        var postAuthors: Set<String> = []
+        var authorAppearance: [String] = []
+        for post in posts {
+            if post.isDone { doneCount += 1 }
+            if post.isStall { stallCount += 1 }
+            if !post.author.isEmpty, postAuthors.insert(post.author.lowercased()).inserted {
+                authorAppearance.append(post.author)
+            }
+        }
+        if doneCount > 0 {
+            result.append(Option(filter: .done, label: String(localized: "Done"), count: doneCount, kind: .done))
+        }
+        if stallCount > 0 {
+            result.append(Option(filter: .stall, label: String(localized: "Stall"), count: stallCount, kind: .stall))
+        }
+        if authorAppearance.count >= 2 {
+            var added: Set<String> = []
+            for name in memberOrder + authorAppearance {
+                let key = name.lowercased()
+                if postAuthors.contains(key), added.insert(key).inserted {
+                    result.append(Option(filter: .author(name), label: "@\(name)", count: nil, kind: .neutral))
+                }
+            }
+        }
+
+        return result.count > 1 ? result : []
+    }
 }
 
 struct SwarmPost: Identifiable, Equatable, Sendable {

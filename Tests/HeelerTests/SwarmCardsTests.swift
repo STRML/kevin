@@ -239,7 +239,7 @@ struct SwarmCardsTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: false))
+        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: false, onOpenPost: { _ in }))
         window.rootViewController = hosting
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -247,7 +247,7 @@ struct SwarmCardsTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(!host.asked.contains("tail"), "a board in a tab that is not shown read its room")
 
-        hosting.rootView = SwarmNativeBoardView(store: store, isActive: true)
+        hosting.rootView = SwarmNativeBoardView(store: store, isActive: true, onOpenPost: { _ in })
         var seen: [String] = []
         for _ in 0..<100 {
             window.layoutIfNeeded()
@@ -258,9 +258,52 @@ struct SwarmCardsTests {
         #expect(seen.contains { $0.contains("MARKER-BOARD-POST") }, "the shown board lists the post: \(seen)")
 
         let reads = host.asked.count
-        hosting.rootView = SwarmNativeBoardView(store: store, isActive: false)
+        hosting.rootView = SwarmNativeBoardView(store: store, isActive: false, onOpenPost: { _ in })
         try await Task.sleep(for: .milliseconds(6_000))
         #expect(host.asked.count == reads, "the board kept reading after the tab was left")
+    }
+
+    @Test func theUnifiedNativeBoardMountsCollectionRowsFilterBarAndRoomComposerInWindow() async throws {
+        let host = Host(
+            roster: #"[{"agent":"coordinator","present":true,"state":"working","role":"coordinator"},{"agent":"worker","present":true,"state":"working","role":"worker"}]"#,
+            tail: [
+                #"{"id":"1798848300000-0","from":"coordinator","to":"all","topic":"build","kind":"brief","body":"Plan"}"#,
+                #"{"id":"1798848305000-1","from":"worker","to":"@coordinator","topic":"build","kind":"done","reply_to":"1798848300000-0","body":"Done 1798848300000-0"}"#,
+            ].joined(separator: "\n") + "\n")
+        let store = SwarmHiveStore(source: .live(room: "alpha"), client: { host.client })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let hosting = UIHostingController(
+            rootView: NavigationStack { SwarmNativeBoardView(store: store, isActive: true, onOpenPost: { _ in }) })
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func find<T: UIView>(_ type: T.Type, in view: UIView, where match: (T) -> Bool = { _ in true }) -> T? {
+            if let v = view as? T, match(v) { return v }
+            for child in view.subviews {
+                if let found = find(type, in: child, where: match) { return found }
+            }
+            return nil
+        }
+
+        var list: UICollectionView?
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if let found = find(UICollectionView.self, in: window, where: { $0.accessibilityIdentifier == "swarms.board.list" }),
+                found.numberOfItems(inSection: 0) == 2
+            {
+                list = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let mounted = try #require(list, "native board collection view never populated 2 rows")
+        #expect(mounted.numberOfItems(inSection: 0) == 2)
+        #expect(
+            find(UITextView.self, in: window) != nil || find(UITextField.self, in: window) != nil,
+            "live room board should mount the composer input")
     }
 
     @Test func aFailedPostsReadKeepsTheLastPostsItHad() async {
@@ -405,10 +448,21 @@ struct SwarmCardsTests {
         #expect(store.session(for: hostID) == nil, "Cards runs no terminal")
 
         store.setMode(.board, on: hostID)
+        let nativeBoard = try await screen { $0.contains(where: { $0.contains("MARKER-LAST-POST") }) }
+        #expect(nativeBoard.contains(where: { $0.contains("MARKER-LAST-POST") }), "Board shows the unified native Markdown board: \(nativeBoard)")
+        #expect(!nativeBoard.contains(where: isBoardKeyRow), "Native Board has no terminal key row: \(nativeBoard)")
+        #expect(store.session(for: hostID) == nil, "Native Board runs no terminal")
+
+        store.openTerminalBoardFromAnyMode(on: hostID)
         let board = try await screen { $0.contains(where: isBoardKeyRow) }
-        #expect(board.contains(where: isBoardKeyRow), "Board directly shows the native terminal board key row: \(board)")
-        #expect(!board.contains(where: isCard), "Board is not the member cards: \(board)")
+        #expect(board.contains(where: isBoardKeyRow), "Open in terminal launches the terminal board key row: \(board)")
+        #expect(!board.contains(where: isCard), "Terminal board is not the member cards: \(board)")
         #expect(store.session(for: hostID)?.launch.arguments == "--room=alpha board --bell")
+
+        store.closeTerminalBoard(on: hostID)
+        let backToNative = try await screen { $0.contains(where: { $0.contains("MARKER-LAST-POST") }) && !$0.contains(where: isBoardKeyRow) }
+        #expect(backToNative.contains(where: { $0.contains("MARKER-LAST-POST") }))
+        #expect(store.session(for: hostID) == nil)
 
         store.setMode(.cards, on: hostID)
         let again = try await screen { $0.contains(where: isCard) }

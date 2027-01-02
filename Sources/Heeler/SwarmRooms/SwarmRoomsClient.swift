@@ -378,7 +378,8 @@ struct SwarmRoomsClient: Sendable {
     /// The room's latest posts, oldest first, in one exec.
     func recent(room: String, count: Int = SwarmRoomsClient.timelineLimit) async throws -> [SwarmRoomMessage] {
         guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
-        let result = try await execute(SwarmRoomsCommand.tail(room: room, count: count), Data(), true)
+        let clamped = max(1, min(count, SwarmRoomBoard.defaultCap))
+        let result = try await execute(SwarmRoomsCommand.tail(room: room, count: clamped), Data(), true)
         guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
         return Self.decodeLines(result.stdout)
     }
@@ -388,7 +389,20 @@ struct SwarmRoomsClient: Sendable {
         room: String, count: Int = SwarmRoomsClient.timelineLimit, ifChangedFrom previousStdout: Data?
     ) async throws -> CachedFetch<[SwarmRoomMessage]> {
         guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
-        let result = try await execute(SwarmRoomsCommand.tail(room: room, count: count), Data(), true)
+        let clamped = max(1, min(count, SwarmRoomBoard.defaultCap))
+        let result = try await execute(SwarmRoomsCommand.tail(room: room, count: clamped), Data(), true)
+        guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
+        if let previousStdout, result.stdout == previousStdout { return .unchanged }
+        return .updated(Self.decodeLines(result.stdout), stdout: result.stdout)
+    }
+
+    /// Fetches an archived room's latest posts, read-only, skipping decoding when raw stdout matches `previousStdout`.
+    func archivedRecent(
+        archiveID: String, count: Int = SwarmRoomsClient.timelineLimit, ifChangedFrom previousStdout: Data? = nil
+    ) async throws -> CachedFetch<[SwarmRoomMessage]> {
+        guard SwarmRoomSource.isSafeArchiveID(archiveID) else { throw SwarmRoomsError.invalidResponse }
+        let clamped = max(1, min(count, SwarmRoomBoard.defaultCap))
+        let result = try await execute(SwarmRoomsCommand.tailArchive(archiveID: archiveID, count: clamped), Data(), true)
         guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
         if let previousStdout, result.stdout == previousStdout { return .unchanged }
         return .updated(Self.decodeLines(result.stdout), stdout: result.stdout)
@@ -473,6 +487,12 @@ struct SwarmRoomsClient: Sendable {
         guard result.reachedEOF, result.exitStatus == 0 else {
             throw SwarmRoomsError.postOutcomeUnknown
         }
+    }
+
+    /// Whether `id` is a single safe recipient identifier (no commas, spaces, or shell characters).
+    static func isSingleRecipientID(_ id: String) -> Bool {
+        let stripped = id.first == "@" ? id.dropFirst() : id[...]
+        return isID(stripped)
     }
 
     private static func isRoom(_ id: String) -> Bool {

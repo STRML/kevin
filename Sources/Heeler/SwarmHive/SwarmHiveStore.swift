@@ -9,13 +9,23 @@ final class SwarmHiveStore {
     static let rosterMinInterval: Duration = .seconds(4)
     static let rosterStep: Duration = .seconds(4)
     static let rosterMaxInterval: Duration = .seconds(12)
+    static let initialTailLimit: Int = SwarmRoomsClient.timelineLimit
+    static let tailExpansionStep: Int = 100
+    static let maxTailLimit: Int = SwarmRoomBoard.defaultCap
 
     static func nextRosterInterval(after current: Duration, changed: Bool) -> Duration {
         guard !changed else { return rosterMinInterval }
         return min(current + rosterStep, rosterMaxInterval)
     }
 
+    let source: SwarmRoomSource
     let room: String
+    var isArchived: Bool {
+        if case .archived = source { return true }
+        return false
+    }
+    var canPost: Bool { !isArchived }
+
     private(set) var hive: SwarmHive?
     private(set) var error: String?
     /// The latest post seen from each member: one that scrolls out of the recent posts stays, and a member who leaves the roster loses theirs.
@@ -27,6 +37,30 @@ final class SwarmHiveStore {
     private(set) var hasLoadedPosts = false
     /// Why the last tail read failed, until one succeeds.
     private(set) var postsError: String?
+    /// Current `-n` window requested for bounded older-post expansion (100 up to 500).
+    private(set) var tailLimit: Int = SwarmHiveStore.initialTailLimit
+    /// Whether an older-post expansion request is currently in flight.
+    private(set) var isLoadingOlderPosts = false
+    /// Whether the most recent tail read filled the current window, suggesting older posts may exist.
+    private(set) var mayHaveMoreOlderPosts = false
+
+    var canLoadOlderPosts: Bool {
+        mayHaveMoreOlderPosts && max(tailLimit, board.posts.count) < Self.maxTailLimit && !isLoadingOlderPosts
+    }
+
+    /// Broadcast target plus every known valid single-recipient roster member, coordinator first, sorted stably.
+    var availableRecipients: [String] {
+        var names = ["all"]
+        var seen: Set<String> = ["all"]
+        if let queen = hive?.queen, SwarmRoomsClient.isSingleRecipientID(queen.id), seen.insert(queen.id).inserted {
+            names.append(queen.id)
+        }
+        for bee in (hive?.bees ?? []).sorted(by: { ($0.status == .gone ? 1 : 0, $0.id) < ($1.status == .gone ? 1 : 0, $1.id) })
+        where SwarmRoomsClient.isSingleRecipientID(bee.id) && seen.insert(bee.id).inserted {
+            names.append(bee.id)
+        }
+        return names
+    }
 
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
@@ -36,20 +70,31 @@ final class SwarmHiveStore {
     @ObservationIgnored private var lastPostsTailStdout: Data?
     @ObservationIgnored private var lastBoardTailStdout: Data?
     @ObservationIgnored private var cachedMemberIDs: Set<String> = []
-    @ObservationIgnored private var knownBoardIDs: Set<SwarmPostID> = []
 
     init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
+        self.source = .live(room: room)
         self.room = room
         self.client = client
     }
 
+    init(source: SwarmRoomSource, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
+        self.source = source
+        switch source {
+        case .live(let room): self.room = room
+        case .archived(let id): self.room = id
+        }
+        self.client = client
+    }
+
     func refresh() async {
+        guard !isArchived else { return }
         _ = await refreshRoster()
     }
 
     /// Refreshes the roster and returns whether the hive changed. Unchanged responses trigger zero `@Observable` writes.
     @discardableResult
     func refreshRoster() async -> Bool {
+        guard !isArchived else { return false }
         latest += 1
         let ticket = latest
         do {
@@ -97,7 +142,12 @@ final class SwarmHiveStore {
     func refreshBoard() async {
         boardTicket += 1
         let ticket = boardTicket
-        switch await readTail(previousStdout: lastBoardTailStdout, isCurrent: { ticket == self.boardTicket }) {
+        let requestedCount = tailLimit
+        switch await readTail(
+            count: requestedCount,
+            previousStdout: lastBoardTailStdout,
+            isCurrent: { ticket == self.boardTicket }
+        ) {
         case .failedOrOvertaken:
             return
         case .unchanged:
@@ -105,15 +155,55 @@ final class SwarmHiveStore {
         case .updated(let posts, let stdout):
             lastBoardTailStdout = stdout
             _ = mergeIntoBoard(posts)
+            mayHaveMoreOlderPosts = posts.count >= requestedCount && requestedCount < Self.maxTailLimit
             if !hasLoadedPosts { hasLoadedPosts = true }
+        }
+    }
+
+    /// Raises the bounded `-n` window toward `maxTailLimit` (500), growing from
+    /// `max(tailLimit, board.posts.count)` so live incoming posts never starve pagination.
+    /// Returns the number of newly added older posts.
+    @discardableResult
+    func loadOlderPosts() async -> Int {
+        guard canLoadOlderPosts else { return 0 }
+        let baseLimit = max(tailLimit, board.posts.count)
+        let requestedTailLimit = min(baseLimit + Self.tailExpansionStep, Self.maxTailLimit)
+        isLoadingOlderPosts = true
+        defer { isLoadingOlderPosts = false }
+        let countBefore = board.posts.count
+        boardTicket += 1
+        let ticket = boardTicket
+        switch await readTail(
+            count: requestedTailLimit,
+            previousStdout: nil,
+            isCurrent: { ticket == self.boardTicket }
+        ) {
+        case .failedOrOvertaken:
+            return 0
+        case .unchanged:
+            mayHaveMoreOlderPosts = board.posts.count >= requestedTailLimit && requestedTailLimit < Self.maxTailLimit
+            return 0
+        case .updated(let posts, let stdout):
+            tailLimit = max(tailLimit, requestedTailLimit)
+            lastBoardTailStdout = stdout
+            _ = mergeIntoBoard(posts)
+            if !hasLoadedPosts { hasLoadedPosts = true }
+            let added = max(0, board.posts.count - countBefore)
+            mayHaveMoreOlderPosts = posts.count >= requestedTailLimit && requestedTailLimit < Self.maxTailLimit
+            return added
         }
     }
 
     /// The cards' last posts. A read that fails keeps the ones it had, and a quiet member keeps the last one seen.
     func refreshPosts() async {
+        guard !isArchived else { return }
         latestPostsTicket += 1
         let ticket = latestPostsTicket
-        switch await readTail(previousStdout: lastPostsTailStdout, isCurrent: { ticket == self.latestPostsTicket }) {
+        switch await readTail(
+            count: Self.initialTailLimit,
+            previousStdout: lastPostsTailStdout,
+            isCurrent: { ticket == self.latestPostsTicket }
+        ) {
         case .failedOrOvertaken, .unchanged:
             return
         case .updated(let posts, let stdout):
@@ -136,12 +226,19 @@ final class SwarmHiveStore {
         guard !messages.isEmpty else { return false }
         let boardChanged = mergeIntoBoard(messages)
         let postsChanged = applyLatestPosts(messages)
+        if !isArchived, board.posts.count >= tailLimit, tailLimit < Self.maxTailLimit {
+            mayHaveMoreOlderPosts = true
+        }
         return boardChanged || postsChanged
     }
 
     /// Streams posts over a persistent `swarm watch` channel until cancelled, falling back to adaptive tail polling
-    /// when watch is unavailable or disconnects.
+    /// when watch is unavailable or disconnects. Archived rooms perform one read-only tail fetch and return.
     func watchPosts(onActivity: (@MainActor @Sendable () -> Void)? = nil) async {
+        if isArchived {
+            await refreshBoard()
+            return
+        }
         var fallbackInterval = Self.rosterMinInterval
         while !Task.isCancelled {
             let attempt = WatchAttemptState()
@@ -217,7 +314,9 @@ final class SwarmHiveStore {
         } else {
             nil
         }
+        let requestedCount = tailLimit
         switch await readTail(
+            count: requestedCount,
             previousStdout: previousStdout,
             isCurrent: { currentBoardTicket == self.boardTicket && currentPostsTicket == self.latestPostsTicket }
         ) {
@@ -231,6 +330,7 @@ final class SwarmHiveStore {
             lastPostsTailStdout = stdout
             let boardChanged = mergeIntoBoard(posts)
             let postsChanged = applyLatestPosts(posts)
+            mayHaveMoreOlderPosts = posts.count >= requestedCount && requestedCount < Self.maxTailLimit
             if !hasLoadedPosts { hasLoadedPosts = true }
             return boardChanged || postsChanged
         }
@@ -240,7 +340,7 @@ final class SwarmHiveStore {
     private func mergeIntoBoard(_ messages: [SwarmRoomMessage]) -> Bool {
         guard !messages.isEmpty else { return false }
         var novel: [SwarmRoomMessage] = []
-        for message in messages where !knownBoardIDs.contains(.stream(message.id)) {
+        for message in messages where !board.knownIDs.contains(.stream(message.id)) {
             novel.append(message)
         }
         guard !novel.isEmpty else { return false }
@@ -248,7 +348,6 @@ final class SwarmHiveStore {
         next.merge(novel)
         guard next != board else { return false }
         board = next
-        knownBoardIDs = Set(next.posts.map(\.id))
         return true
     }
 
@@ -314,7 +413,7 @@ final class SwarmHiveStore {
     }
 
     /// The room's recent posts, or `.failedOrOvertaken` when the read failed (and `postsError` says why) or was overtaken.
-    private func readTail(previousStdout: Data?, isCurrent: () -> Bool) async -> TailFetch {
+    private func readTail(count: Int, previousStdout: Data?, isCurrent: () -> Bool) async -> TailFetch {
         let fetched: SwarmRoomsClient.CachedFetch<[SwarmRoomMessage]>
         do {
             guard let client = try await client() else {
@@ -324,7 +423,13 @@ final class SwarmHiveStore {
                 }
                 return .failedOrOvertaken
             }
-            fetched = try await client.recent(room: room, ifChangedFrom: previousStdout)
+            switch source {
+            case .live(let roomName):
+                fetched = try await client.recent(room: roomName, count: count, ifChangedFrom: previousStdout)
+            case .archived(let archiveID):
+                fetched = try await client.archivedRecent(
+                    archiveID: archiveID, count: count, ifChangedFrom: previousStdout)
+            }
         } catch {
             if isCurrent(), !Task.isCancelled {
                 let message = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not load the posts.")
@@ -344,25 +449,38 @@ final class SwarmHiveStore {
 
     /// The posts a member sent or was sent, oldest first.
     func posts(of member: String) async throws -> [SwarmRoomMessage] {
+        guard !isArchived else { return [] }
         guard let client = try await client() else { throw SwarmRoomsError.commandFailed }
         return try await client.recent(room: room).filter { Self.involves($0, member: member) }
     }
 
     func seatStats(for member: String) async -> SwarmSeatStats? {
-        guard let client = try? await client(),
+        guard !isArchived,
+              let client = try? await client(),
               let stats = try? await client.stats(room: room)
         else { return nil }
         return stats.seats[member]
     }
 
     func workerLogs(for member: String, lines: Int = 50) async -> String? {
-        guard let client = try? await client() else { return nil }
+        guard !isArchived, let client = try? await client() else { return nil }
         return await client.workerLogs(room: room, agent: member, lines: lines)
     }
 
     func sendMessage(to member: String, body: String) async throws {
+        try await sendMessage(recipients: "@\(member)", body: body)
+    }
+
+    /// Sends a room message to `"all"` / `"@all"` or specific `@member` recipients.
+    /// Blank targets are rejected rather than converted to a broadcast.
+    /// Archived rooms are read-only and refuse posting.
+    func sendMessage(recipients: String, body: String) async throws {
+        guard !isArchived else { throw SwarmRoomsError.roomUnavailable }
+        let trimmedTarget = recipients.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTarget.isEmpty else { throw SwarmRoomsError.invalidPost }
         guard let client = try await client() else { throw SwarmRoomsError.commandFailed }
-        try await client.post(room: room, recipients: "@\(member)", body: body)
+        let normalizedRecipients = trimmedTarget == "@all" ? "all" : trimmedTarget
+        try await client.post(room: room, recipients: normalizedRecipients, body: body)
     }
 
     static func involves(_ message: SwarmRoomMessage, member: String) -> Bool {

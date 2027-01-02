@@ -50,6 +50,8 @@ struct SwarmRoomBar<MenuItems: View>: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
+        .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+        .frame(maxWidth: .infinity)
     }
 
     private var hasMenu: Bool { hasHostChoice || openTerminal != nil || nativeHive != nil }
