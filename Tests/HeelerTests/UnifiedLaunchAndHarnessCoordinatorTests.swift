@@ -1036,6 +1036,28 @@ struct HarnessCoordinatorBackendTests {
         #expect(afterRepeatedStatus[9].hostEntryIDs == ["t-10"])
         #expect(afterRepeatedStatus[10].hostEntryIDs == ["t-30"])
 
+        // P1-2 (untagged older message before tagged turns): an earlier untagged "Status?"
+        // followed by tagged t2..t6 must NOT anchor and wipe t2..t6 when a non-overlapping
+        // window opens with "Status?" (t30, t31).
+        let untaggedStatusBeforeTagged: [CoordinatorStore.ConversationMessage] = [
+            .init(role: .user, text: "Status?", hostSessionID: sessionA),
+        ] + (2...6).map { idx in
+            .init(
+                role: idx.isMultiple(of: 2) ? .assistant : .user,
+                text: "Turn \(idx)",
+                hostSessionID: sessionA,
+                hostEntryIDs: ["t-\(idx)"])
+        }
+        let afterUntaggedBeforeTagged = CoordinatorStore.replacingHostSessionMessages(
+            in: untaggedStatusBeforeTagged, for: sessionA, with: laterWindowStartingWithStatus)
+        #expect(afterUntaggedBeforeTagged.count == 8)
+        #expect(afterUntaggedBeforeTagged[0].text == "Status?")
+        #expect(afterUntaggedBeforeTagged[0].hostEntryIDs.isEmpty)
+        #expect(afterUntaggedBeforeTagged[1].hostEntryIDs == ["t-2"])
+        #expect(afterUntaggedBeforeTagged[5].hostEntryIDs == ["t-6"])
+        #expect(afterUntaggedBeforeTagged[6].hostEntryIDs == ["t-30"])
+        #expect(afterUntaggedBeforeTagged[7].hostEntryIDs == ["t-31"])
+
         // P2-1 regression: interrupted untagged first turn followed by a tagged second turn
         // must not be duplicated across repeated syncs.
         var interruptedState: [CoordinatorStore.ConversationMessage] = [

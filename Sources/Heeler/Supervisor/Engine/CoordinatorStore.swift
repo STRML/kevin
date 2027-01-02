@@ -2126,21 +2126,27 @@ final class CoordinatorStore {
                     }
                 }
             }
-        } else if let exactTextAnchor = owned.lastIndex(where: { msg in
-            msg.hostEntryIDs.isEmpty && msg.role == synced[0].role && msg.text == synced[0].text
-        }) {
-            keptOlderOwned = Array(owned[..<exactTextAnchor])
-        } else if synced[0].text.count >= 24, let prefixAnchor = owned.lastIndex(where: { msg in
-            msg.hostEntryIDs.isEmpty
-                && msg.role == synced[0].role
-                && msg.text.count >= 24
-                && (msg.text.hasPrefix(synced[0].text) || synced[0].text.hasPrefix(msg.text))
-        }) {
-            keptOlderOwned = Array(owned[..<prefixAnchor])
         } else {
-            // Nothing in the bounded incoming window overlaps stored owned messages
-            // (e.g. session advanced past the 30-entry window on desktop): keep them all.
-            keptOlderOwned = owned
+            // Only search untagged messages strictly after the last ID-tagged message so a
+            // repeated short prompt (e.g. "Status?") from an earlier untagged/failed send
+            // can never anchor before and wipe later ID-tagged turns.
+            let trailingUntaggedStart = (owned.lastIndex(where: { !$0.hostEntryIDs.isEmpty }) ?? -1) + 1
+            let trailingUntagged = owned[trailingUntaggedStart...]
+            if let exactTextAnchor = trailingUntagged.lastIndex(where: { msg in
+                msg.role == synced[0].role && msg.text == synced[0].text
+            }) {
+                keptOlderOwned = Array(owned[..<exactTextAnchor])
+            } else if synced[0].text.count >= 24, let prefixAnchor = trailingUntagged.lastIndex(where: { msg in
+                msg.role == synced[0].role
+                    && msg.text.count >= 24
+                    && (msg.text.hasPrefix(synced[0].text) || synced[0].text.hasPrefix(msg.text))
+            }) {
+                keptOlderOwned = Array(owned[..<prefixAnchor])
+            } else {
+                // Nothing in the bounded incoming window overlaps stored owned messages
+                // (e.g. session advanced past the 30-entry window on desktop): keep them all.
+                keptOlderOwned = owned
+            }
         }
         let before = existing[..<firstOwned].filter { $0.hostSessionID != sessionKey }
         let after = existing[firstOwned...].filter { $0.hostSessionID != sessionKey }
