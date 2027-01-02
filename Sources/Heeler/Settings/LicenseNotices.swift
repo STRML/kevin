@@ -1,4 +1,6 @@
+import Compression
 import Foundation
+import os
 
 /// One redistribution notice the app ships: the component it covers, the
 /// licence identity, and that licence's verbatim text.
@@ -74,6 +76,7 @@ enum LicenseNoticeCatalogError: Error, Equatable, LocalizedError {
     case noticeMissing(componentID: String, fileName: String)
     case noticeNotUTF8(componentID: String, fileName: String)
     case noticeEmpty(componentID: String, fileName: String)
+    case noticeCorrupt(componentID: String, fileName: String, detail: String)
 
     var errorDescription: String? {
         switch self {
@@ -89,6 +92,8 @@ enum LicenseNoticeCatalogError: Error, Equatable, LocalizedError {
             String(localized: "Notice for \(componentID) is not valid UTF-8: Notices/\(fileName)")
         case .noticeEmpty(let componentID, let fileName):
             String(localized: "Notice for \(componentID) is empty: Notices/\(fileName)")
+        case .noticeCorrupt(let componentID, let fileName, let detail):
+            String(localized: "Notice for \(componentID) could not be decompressed (Notices/\(fileName)): \(detail)")
         }
     }
 }
@@ -99,6 +104,23 @@ enum LicenseNoticeCatalog {
     static let noticesSubdirectory = "Notices"
     static let inventoryResourceName = "inventory"
     static let inventoryExtension = "json"
+    private static let maximumDecompressedBytes = 16 * 1024 * 1024
+
+    private struct CacheKey: Hashable, Sendable {
+        let url: URL
+        let byteCount: Int
+        let modifiedAt: Date?
+    }
+
+    private static let decompressedCache = OSAllocatedUnfairLock(initialState: [CacheKey: String]())
+
+    private static let crc32Table: [UInt32] = (0..<256).map { index in
+        var c = UInt32(index)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1)
+        }
+        return c
+    }
 
     /// Decode the audited inventory from `bundle`. Fails if the resource is
     /// missing, unreadable, or not a well-formed inventory document.
@@ -158,12 +180,32 @@ enum LicenseNoticeCatalog {
                 componentID: entry.id, fileName: fileName)
         }
 
-        let data: Data
+        let rawData: Data
         do {
-            data = try Data(contentsOf: url)
+            rawData = try Data(contentsOf: url)
         } catch {
             throw LicenseNoticeCatalogError.noticeMissing(
                 componentID: entry.id, fileName: fileName)
+        }
+
+        let isGzip = ext.lowercased() == "gz"
+        let modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let cacheKey = CacheKey(url: url, byteCount: rawData.count, modifiedAt: modifiedAt)
+        if isGzip, let cached = decompressedCache.withLock({ $0[cacheKey] }) {
+            return LicenseNotice(
+                id: entry.id,
+                component: entry.displayName,
+                license: entry.spdx,
+                version: entry.version,
+                source: entry.source,
+                text: cached)
+        }
+
+        let data: Data
+        if isGzip {
+            data = try decompressGzip(rawData, componentID: entry.id, fileName: fileName)
+        } else {
+            data = rawData
         }
 
         guard let text = String(data: data, encoding: .utf8) else {
@@ -175,6 +217,10 @@ enum LicenseNoticeCatalog {
                 componentID: entry.id, fileName: fileName)
         }
 
+        if isGzip {
+            decompressedCache.withLock { $0[cacheKey] = text }
+        }
+
         return LicenseNotice(
             id: entry.id,
             component: entry.displayName,
@@ -182,6 +228,137 @@ enum LicenseNoticeCatalog {
             version: entry.version,
             source: entry.source,
             text: text)
+    }
+
+    /// Decompresses a single-member RFC 1952 gzip payload using Apple's
+    /// `Compression` framework (`COMPRESSION_ZLIB` decodes raw deflate) and
+    /// verifies the trailing IEEE CRC-32 and ISIZE against the decoded bytes.
+    private static func decompressGzip(
+        _ data: Data,
+        componentID: String,
+        fileName: String
+    ) throws -> Data {
+        func fail(_ detail: String) -> LicenseNoticeCatalogError {
+            .noticeCorrupt(componentID: componentID, fileName: fileName, detail: detail)
+        }
+
+        let bytes = Array(data)
+        guard bytes.count >= 18 else {
+            throw fail("file too short for gzip header and trailer")
+        }
+        guard bytes[0] == 0x1F, bytes[1] == 0x8B else {
+            throw fail("invalid gzip magic bytes")
+        }
+        guard bytes[2] == 8 else {
+            throw fail("unsupported gzip compression method \(bytes[2])")
+        }
+        let flags = bytes[3]
+        var offset = 10
+        let trailerStart = bytes.count - 8
+
+        if (flags & 0x04) != 0 {
+            guard offset + 2 <= trailerStart else { throw fail("truncated FEXTRA length") }
+            let extraLen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+            offset += 2 + extraLen
+            guard offset <= trailerStart else { throw fail("truncated FEXTRA field") }
+        }
+        if (flags & 0x08) != 0 {
+            guard let nul = bytes[offset..<trailerStart].firstIndex(of: 0) else {
+                throw fail("unterminated FNAME field")
+            }
+            offset = nul + 1
+        }
+        if (flags & 0x10) != 0 {
+            guard let nul = bytes[offset..<trailerStart].firstIndex(of: 0) else {
+                throw fail("unterminated FCOMMENT field")
+            }
+            offset = nul + 1
+        }
+        if (flags & 0x02) != 0 {
+            guard offset + 2 <= trailerStart else { throw fail("truncated FHCRC field") }
+            offset += 2
+        }
+        guard offset < trailerStart else {
+            throw fail("missing deflate payload")
+        }
+
+        let expectedCRC = UInt32(bytes[trailerStart])
+            | (UInt32(bytes[trailerStart + 1]) << 8)
+            | (UInt32(bytes[trailerStart + 2]) << 16)
+            | (UInt32(bytes[trailerStart + 3]) << 24)
+        let expectedSize = UInt32(bytes[trailerStart + 4])
+            | (UInt32(bytes[trailerStart + 5]) << 8)
+            | (UInt32(bytes[trailerStart + 6]) << 16)
+            | (UInt32(bytes[trailerStart + 7]) << 24)
+
+        let decoded = try bytes.withUnsafeBufferPointer { sourceBuffer -> Data in
+            guard let base = sourceBuffer.baseAddress else { throw fail("empty input buffer") }
+            let dummyDst = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+            defer { dummyDst.deallocate() }
+            var stream = compression_stream(
+                dst_ptr: dummyDst,
+                dst_size: 0,
+                src_ptr: dummyDst,
+                src_size: 0,
+                state: nil)
+            guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
+                == COMPRESSION_STATUS_OK
+            else {
+                throw fail("failed to initialize zlib decoder")
+            }
+            defer { compression_stream_destroy(&stream) }
+            // compression_stream_init zeroes src_size/dst_size, so bind source after init.
+            stream.src_ptr = base.advanced(by: offset)
+            stream.src_size = trailerStart - offset
+
+            let chunkSize = 64 * 1024
+            let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+            defer { scratch.deallocate() }
+
+            var output = Data()
+            while true {
+                stream.dst_ptr = scratch
+                stream.dst_size = chunkSize
+                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunkSize - stream.dst_size
+                if produced > 0 {
+                    guard output.count + produced <= maximumDecompressedBytes else {
+                        throw fail("decompressed size exceeds safety limit")
+                    }
+                    output.append(scratch, count: produced)
+                }
+                switch status {
+                case COMPRESSION_STATUS_OK:
+                    continue
+                case COMPRESSION_STATUS_END:
+                    guard stream.src_size == 0 else {
+                        throw fail("unexpected trailing bytes after deflate stream")
+                    }
+                    return output
+                default:
+                    throw fail("corrupt deflate payload")
+                }
+            }
+        }
+
+        let actualCRC = crc32(of: decoded)
+        guard actualCRC == expectedCRC else {
+            throw fail("gzip CRC-32 mismatch")
+        }
+        let actualSize = UInt32(truncatingIfNeeded: decoded.count)
+        guard actualSize == expectedSize else {
+            throw fail("gzip length mismatch")
+        }
+        return decoded
+    }
+
+    private static func crc32(of data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
+            crc = crc32Table[idx] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFF_FFFF
     }
 
     // MARK: - Decoding

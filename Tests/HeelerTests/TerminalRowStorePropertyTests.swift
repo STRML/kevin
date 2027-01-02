@@ -383,4 +383,62 @@ struct TerminalRowStorePropertyTests {
             }
         }
     }
+
+    @Test("Search matches naive case-insensitive oracle with valid cell column bounds", arguments: UInt64(1)...24)
+    func searchMatchesOracleCaseInsensitiveAndColumnBounds(seed: UInt64) throws {
+        var rng = SeededSplitMix64(seed: seed)
+        var run = PropertyRun(seed: seed)
+        var store = TerminalRowStore(maxRows: 120)
+        let columns = 40
+        let tokens = ["Foo", "bar", "Err", "café", "漢a", "ALPHA"]
+        let live = (0..<18).map { _ -> Line in
+            let text = "\(rng.pick(from: tokens)) \(rng.pick(from: tokens)) \(rng.nextInt(in: 0...9))"
+            return Self.line(text)
+        }
+        store.ingest(Self.grid(.primary, live: live, columns: columns))
+
+        let query = rng.pick(from: ["foo", "ERR", "CAFÉ", "漢A", "alpha", "missing"])
+        #expect(store.search(query: "").isEmpty)
+        let actual = store.search(query: query)
+
+        var expected: [TerminalSearchMatch] = []
+        for (rowIdx, row) in store.bodyRows.enumerated() {
+            let text = row.plainText
+            var start = text.startIndex
+            while start < text.endIndex,
+                  let found = text.range(of: query, options: .caseInsensitive, range: start..<text.endIndex)
+            {
+                let startCol = text[..<found.lowerBound].reduce(0) { $0 + max(1, CmuxCellWidth.of($1)) }
+                let width = text[found].reduce(0) { $0 + max(1, CmuxCellWidth.of($1)) }
+                expected.append(TerminalSearchMatch(
+                    region: .body, row: rowIdx, columnRange: startCol..<(startCol + width)))
+                start = found.upperBound
+            }
+        }
+
+        try run.require(actual == expected, "search(\(query)) diverged: \(actual) vs \(expected)")
+        for match in actual {
+            try run.require(!match.columnRange.isEmpty, "empty columnRange in \(match)")
+            try run.require(match.columnRange.upperBound <= columns, "column out of bounds in \(match)")
+        }
+    }
+
+    @Test("cellText and wordColumnRange respect wide characters and stay in bounds", arguments: UInt64(1)...24)
+    func cellTextRoundTripsPlainTextAndRespectsWideChars(seed: UInt64) throws {
+        var rng = SeededSplitMix64(seed: seed)
+        var run = PropertyRun(seed: seed)
+        let columns = 40
+        let sample = "hi \(rng.pick(from: ["word_1", "漢語", "beta", "x_y"])) tail"
+        let row = TerminalStyledRow(runs: [TerminalStyledRun(
+            column: 0,
+            width: sample.reduce(0) { $0 + max(1, CmuxCellWidth.of($1)) },
+            text: sample,
+            style: .default)])
+        try run.require(row.cellText(in: 0..<columns) == sample, "round-trip mismatch for \(sample)")
+        for col in 0..<columns {
+            let word = row.wordColumnRange(at: col)
+            try run.require(!word.isEmpty, "empty word range at col \(col)")
+            try run.require(word.contains(col), "word range \(word) does not contain \(col)")
+        }
+    }
 }

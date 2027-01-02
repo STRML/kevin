@@ -2250,18 +2250,51 @@ actor HeelerSSHTransport: Transport {
     }
 #endif
 
-    /// Directories-only SFTP listing of one absolute Host filesystem path.
-    /// Invalid paths fail before any channel opens.
+    /// Directories-only SFTP listing of one absolute Host filesystem path,
+    /// including symbolic links that resolve to directories (reusing
+    /// `RemoteDirectoryListing.followingLinks` and its 100-link cap on a
+    /// single SFTP session). Invalid paths fail before any channel opens.
     func listDirectories(at path: String) async throws -> RemoteDirectoryListing {
         guard Self.validatedDirectoryPath(path) != nil else {
             throw TransportError.invalidDirectoryPath(path: path)
         }
         let timeout = requestTimeout
+        let resolvedPath = RemoteFilePath.windowsForSFTP(path)
+        let followsLinks = RemoteFilePath.isAcceptable(resolvedPath)
         return try await runOnSessionFileClient { client in
-            let listing = try await client.listDirectories(at: path, timeout: timeout)
-            return RemoteDirectoryListing(
-                directories: listing.entries.map(\.name),
-                truncated: listing.truncated)
+            guard followsLinks else {
+                let listing = try await client.listDirectories(at: path, timeout: timeout)
+                return RemoteDirectoryListing(
+                    directories: listing.entries.map(\.name),
+                    truncated: listing.truncated)
+            }
+            do {
+                return try await RemoteDirectoryListing.followingLinks(
+                    at: resolvedPath,
+                    listEntries: { request in
+                        let query = SSHSFTPEntryQuery(
+                            kinds: Set(request.kinds.map(SSHSFTPEntryKind.init)),
+                            namePrefix: request.namePrefix,
+                            nameSuffixes: request.nameSuffixes,
+                            nameContains: request.nameContains,
+                            maximumEntries: request.maximumEntries,
+                            maximumScanned: request.maximumScanned)
+                        return try await client.listEntries(
+                            at: request.directory, matching: query, timeout: timeout
+                        ).map(RemoteFileListing.init)
+                    },
+                    fileStatus: { target in
+                        try await client.fileStatus(at: target, timeout: timeout)
+                            .map(RemoteFileStatus.init)
+                    },
+                    isFatalLinkError: { error in
+                        if error is CancellationError { return true }
+                        if case SSHError.connectionInvalidated = error { return true }
+                        return false
+                    })
+            } catch TransportError.invalidDirectoryPath {
+                throw TransportError.invalidDirectoryPath(path: path)
+            }
         }
     }
 

@@ -2684,4 +2684,152 @@ struct TerminalNativeScrollTests {
         #expect(store.bodyRows[0].plainText == "hist-0")
         #expect(store.bodyRows[100].plainText == "spin-1")
     }
+
+    @MainActor
+    @Test("Long-press word selection, multi-row drag copy, and row-shift adjustment work in scrollback")
+    func historyScrollViewLongPressWordSelectionMultiRowCopyAndShiftTracking() {
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 64))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 40,
+            rows: 4,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+
+        let sb = [
+            "alpha beta_two gamma",
+            "second row delta",
+        ]
+        let live = [
+            "third row omega",
+            "fourth row end",
+            "fifth row",
+            "sixth row",
+        ]
+        historyView.ingest(Self.makeGrid(screen: .primary, columns: 40, rows: live, scrollback: sb, historyRows: 2))
+        historyView.isHidden = false
+        historyView.layoutIfNeeded()
+        historyView.scrollView.contentOffset = .zero
+
+        var copied: [String] = []
+        var menuRects: [CGRect] = []
+        historyView.copyText = { copied.append($0) }
+        historyView.onSelectionMenuRequested = { menuRects.append($0) }
+
+        #expect(historyView.beginSelection(at: CGPoint(x: 68, y: 8)))
+        #expect(historyView.selectedText == "beta_two")
+
+        historyView.updateSelection(at: CGPoint(x: 76, y: 24))
+        #expect(historyView.selectedText == "beta_two gamma\nsecond row")
+
+        historyView.endSelection()
+        #expect(menuRects.count == 1)
+        #expect(!menuRects[0].isEmpty)
+
+        #expect(historyView.copySelection() == "beta_two gamma\nsecond row")
+        #expect(copied == ["beta_two gamma\nsecond row"])
+        #expect(!historyView.hasSelection)
+
+        #expect(historyView.beginSelection(at: CGPoint(x: 12, y: 8)))
+        historyView.reset()
+        #expect(!historyView.hasSelection)
+    }
+
+    @MainActor
+    @Test("In-scrollback Find searches case-insensitively, highlights, wraps next/prev, and scrolls to matches")
+    func historyScrollViewFindMatchesHighlightsAndJumpsAcrossScrollback() {
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 40,
+            rows: 5,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+
+        var sb = (0..<40).map { "line \($0) ordinary" }
+        sb[3] = "early ERROR token"
+        sb[20] = "middle error and Error"
+        sb[38] = "late 漢 ERROR"
+        let live = (0..<5).map { "live \($0)" }
+        historyView.ingest(Self.makeGrid(screen: .primary, columns: 40, rows: live, scrollback: sb, historyRows: 40))
+
+        var stateEvents: [(Int?, Int)] = []
+        historyView.onFindStateChanged = { idx, total in stateEvents.append((idx, total)) }
+
+        let total = historyView.find("error", scrollToMatch: true, animated: false)
+        #expect(total == 4)
+        #expect(!historyView.isHidden)
+        #expect(historyView.findMatchRectsForTesting.count == 4)
+        #expect(historyView.currentFindMatch?.row == 38)
+        #expect(historyView.currentFindMatch?.columnRange == 8..<13)
+
+        let wrapped = historyView.findNext(animated: false)
+        #expect(wrapped?.row == 3)
+        #expect(historyView.scrollView.contentOffset.y < 100)
+
+        #expect(historyView.findNext(animated: false)?.columnRange == 7..<12)
+        #expect(historyView.findNext(animated: false)?.columnRange == 17..<22)
+
+        #expect(historyView.findPrevious(animated: false)?.columnRange == 7..<12)
+
+        historyView.clearFind()
+        #expect(historyView.findMatches.isEmpty)
+        #expect(historyView.currentFindMatchIndex == nil)
+        #expect(stateEvents.last?.0 == nil && stateEvents.last?.1 == 0)
+    }
+
+    @MainActor
+    @Test("Stalled downward scroll with remoteScrollBackLines badge snaps cleanly back to live bottom")
+    func stalledDownwardScrollWithRemoteBadgeSnapsCleanlyToLiveBottom() async throws {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let history = (0..<40).map { "transcript-\($0)" }
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Remote reports a live bottom, then scrolls up leaving a persistent `↓ 12 lines` badge.
+        let liveAtBottom = Array(history[22..<40]) + footer
+        let scrolledBody = Array(history[10..<27]) + ["                  ↓ 12 lines"]
+        host.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: liveAtBottom, tracksMouse: true))
+        host.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: scrolledBody + footer, tracksMouse: true))
+        #expect(host.store.remoteScrollBackLines == 12)
+        #expect(host.store.distanceFromLiveBottom > 0)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        // User scrolls back to the bottom of the phone canvas, then the remote stops advancing
+        // while keeping the stale `↓ 12 lines` badge stuck on screen.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: host.maxOffsetY)
+        host.scrollViewDidScroll(host.scrollView)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        let deadline = ContinuousClock.now + .seconds(4)
+        while (host.store.distanceFromLiveBottom > 0 || host.store.remoteScrollBackLines != nil),
+              ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+
+        #expect(host.store.distanceFromLiveBottom == 0)
+        #expect(host.store.remoteScrollBackLines == nil)
+        #expect(host.isHidden)
+        #expect(!requests.isEmpty)
+        #expect(requests.allSatisfy { !$0.older })
+    }
 }

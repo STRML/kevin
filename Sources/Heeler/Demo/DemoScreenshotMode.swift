@@ -23,13 +23,18 @@ final class InteractiveDemoSession {
 /// Entry point for deterministic product screenshots and interactive Demo Mode.
 enum DemoScreenshotMode {
         static let launchArgument = "--demo-screenshots"
-        /// Adds Hosts that reconnect, cannot connect, or cannot sync, so the
-        /// Host problem surfaces can be seen without a failing server.
-        static let hostProblemsArgument = "--demo-host-problems"
         /// Opens Agent details on Chat instead of the terminal.
         static let chatArgument = "--demo-chat"
         /// Uses Pi and Oh My Pi JSONL samples through the production adapters.
         static let piChatArgument = "--demo-pi-chat"
+
+        #if DEBUG
+        /// Adds Hosts that reconnect, cannot connect, or cannot sync, so the
+        /// Host problem surfaces can be seen without a failing server.
+        static let hostProblemsArgument = "--demo-host-problems"
+        /// Adds one Host per Heeler plugin state, with notifications already
+        /// on, so Host details and Settings show every plugin state.
+        static let pluginStatesArgument = "--demo-plugin-states"
 
         static let layoutRun = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_RUN"].flatMap(UUID.init(uuidString:))
         static let layoutScene = layoutRun == nil ? nil : ProcessInfo.processInfo.environment["KEVIN_LAYOUT_SCENE"]
@@ -40,24 +45,30 @@ enum DemoScreenshotMode {
             return String(data: data, encoding: .utf8)
         }()
 
-        static var showsPiChat: Bool {
-            ProcessInfo.processInfo.arguments.contains(piChatArgument)
-        }
-
         static var showsHostProblems: Bool {
             ProcessInfo.processInfo.arguments.contains(hostProblemsArgument)
         }
 
-        static var opensChat: Bool {
-            ProcessInfo.processInfo.arguments.contains(chatArgument) || showsPiChat
-        }
-
-        /// Adds one Host per Heeler plugin state, with notifications already
-        /// on, so Host details and Settings show every plugin state.
-        static let pluginStatesArgument = "--demo-plugin-states"
-
         static var showsPluginStates: Bool {
             ProcessInfo.processInfo.arguments.contains(pluginStatesArgument)
+        }
+        #else
+        // Release strips non-interactive screenshot scenes and problem/plugin fixtures
+        // while keeping compile-time stubs for callers such as DemoChatSample.
+        static let layoutRun: UUID? = nil
+        static let layoutScene: String? = nil
+        static let layoutPane: String? = nil
+        static let layoutScreen: String? = nil
+        static let showsHostProblems = false
+        static let showsPluginStates = false
+        #endif
+
+        static var showsPiChat: Bool {
+            ProcessInfo.processInfo.arguments.contains(piChatArgument)
+        }
+
+        static var opensChat: Bool {
+            ProcessInfo.processInfo.arguments.contains(chatArgument) || showsPiChat
         }
 
         static var isEnabled: Bool {
@@ -249,12 +260,14 @@ enum DemoScreenshotMode {
                 console.setHosts(hosts.hosts)
                 notificationPreferences.setHosts(hosts.hosts)
                 await console.resume()
+                #if DEBUG
                 if DemoScreenshotMode.showsPluginStates {
                     await notificationPreferences.refresh()
                     for host in DemoScreenshotFixture.pluginStateHosts {
                         await notificationPreferences.setNotificationsEnabled(true, for: host)
                     }
                 }
+                #endif
             }
         }
     }
@@ -302,9 +315,11 @@ enum DemoScreenshotMode {
                 ceremony: NotificationRegistrationCeremony(
                     keys: NotificationKeyStore(secrets: VolatileSecretStore(), mirror: nil)))
             let liveActivityPreferences = LiveActivityPreferences(defaults: defaults)
+            #if DEBUG
             for id in DemoScreenshotFixture.pluginStateLiveActivityHostIDs {
                 liveActivityPreferences.setEnabled(true, for: id)
             }
+            #endif
             let hosts = HostStore(volatileHosts: DemoScreenshotFixture.hosts)
             let liveActivities = HostLiveActivityCoordinator(
                 controller: ActivityKitLiveActivityController(),
@@ -364,6 +379,32 @@ enum DemoScreenshotMode {
                 0x82, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
             ))
 
+        static let hosts: [Host] = {
+            let base = [
+                Host(
+                    id: studioHostID,
+                    name: "Studio Mac",
+                    address: "studio.demo.invalid",
+                    username: "developer"),
+                Host(
+                    id: buildHostID,
+                    name: "Build Server",
+                    address: "build.demo.invalid",
+                    username: "builder"),
+            ]
+            #if DEBUG
+            return base
+                + (DemoScreenshotMode.showsHostProblems ? problemHosts : [])
+                + (DemoScreenshotMode.showsPluginStates ? pluginStateHosts : [])
+            #else
+            return base
+            #endif
+        }()
+
+        /// Where demo Hosts report the plugin; nothing is ever run there.
+        static let pluginRoot = "/demo/herdr/plugins/heeler"
+
+        #if DEBUG
         static let stagingHostID = UUID(
             uuid: (
                 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x43, 0x33,
@@ -379,24 +420,6 @@ enum DemoScreenshotMode {
                 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x45, 0x55,
                 0x85, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55
             ))
-
-        static let hosts =
-            [
-                Host(
-                    id: studioHostID,
-                    name: "Studio Mac",
-                    address: "studio.demo.invalid",
-                    username: "developer"),
-                Host(
-                    id: buildHostID,
-                    name: "Build Server",
-                    address: "build.demo.invalid",
-                    username: "builder"),
-            ] + (DemoScreenshotMode.showsHostProblems ? problemHosts : [])
-            + (DemoScreenshotMode.showsPluginStates ? pluginStateHosts : [])
-
-        /// Where demo Hosts report the plugin; nothing is ever run there.
-        static let pluginRoot = "/demo/herdr/plugins/heeler"
 
         /// One Host per plugin state, named for it. Only with
         /// `DemoScreenshotMode.pluginStatesArgument`.
@@ -457,6 +480,7 @@ enum DemoScreenshotMode {
                         plugin: state.plugin)
                 )
             })
+        #endif
 
         /// Host detail preflights reach the same invented Hosts as the
         /// Console, with credentials that never touch the Keychain.
@@ -469,7 +493,9 @@ enum DemoScreenshotMode {
                 secrets: VolatileSecretStore()))
 
         static func transport(for host: Host, includesSwarm: Bool = false) throws -> any Transport {
+            #if DEBUG
             if let failure = connectFailures[host.id] { throw failure }
+            #endif
             guard let profile = profiles[host.id] else {
                 throw TransportError.sshUnreachable(detail: "No demo profile for Host.")
             }
@@ -478,6 +504,7 @@ enum DemoScreenshotMode {
                 includesSwarm: includesSwarm)
         }
 
+        #if DEBUG
         /// Only with `DemoScreenshotMode.hostProblemsArgument`.
         static let problemHosts = [
             Host(
@@ -523,6 +550,16 @@ enum DemoScreenshotMode {
         ]
 
         static let profiles = baseProfiles.merging(pluginStateProfiles) { base, _ in base }
+            .merging([
+                miniHostID: DemoHostProfile(
+                    snapshot: snapshot(agents: [], workspaces: []),
+                    terminalOutputs: [:],
+                    snapshotFailure: .apiRejected(
+                        code: "internal_error", message: "session snapshot unavailable"))
+            ]) { base, _ in base }
+        #else
+        static let profiles = baseProfiles
+        #endif
 
         private static let baseProfiles: [Host.ID: DemoHostProfile] = [
             studioHostID: DemoHostProfile(
@@ -599,11 +636,6 @@ enum DemoScreenshotMode {
                     "terminal:api:p8": shellPromptOutput,
                     "terminal:api:p9": shellPromptOutput,
                 ]),
-            miniHostID: DemoHostProfile(
-                snapshot: snapshot(agents: [], workspaces: []),
-                terminalOutputs: [:],
-                snapshotFailure: .apiRejected(
-                    code: "internal_error", message: "session snapshot unavailable")),
         ]
 
         static let terminalOutput = renderedTerminalOutput(cols: 54, rows: 36)

@@ -170,7 +170,8 @@ struct ConsoleWorkspaceCard: Identifiable, Equatable, Sendable {
                 items.append((.summary, .none))
             }
         }
-        return items.enumerated().map { index, item in
+        var seenIDs: Set<Placed.ID> = []
+        return items.enumerated().compactMap { index, item in
             let id: Placed.ID =
                 switch item.0 {
                 case .header: .header(primary.id)
@@ -178,6 +179,7 @@ struct ConsoleWorkspaceCard: Identifiable, Equatable, Sendable {
                 case .checkout(let section): .checkout(section.id)
                 case .agent(let agent, _, _): .agent(agent.id)
                 }
+            guard seenIDs.insert(id).inserted else { return nil }
             let followsHeader: Bool =
                 switch index > 0 ? items[index - 1].0 : nil {
                 case .header?, .checkout?: true
@@ -202,15 +204,34 @@ struct ConsoleWorkspaceCard: Identifiable, Equatable, Sendable {
     }
 
     /// Sections in `workspaceSections` order: each top-level section, then
-    /// the sections nested under it.
+    /// the sections nested under it. Duplicate primary IDs are merged rather
+    /// than emitted twice so SwiftUI `List`/`ForEach` never crash on duplicate IDs.
     static func cards(_ sections: [ConsoleWorkspaceSection]) -> [Self] {
         var cards: [Self] = []
+        var primaryIndices: [ConsoleWorkspaceSection.ID: Int] = [:]
         for section in sections {
             if let parentID = section.parentID,
                 let index = cards.lastIndex(where: { $0.id == parentID })
             {
-                cards[index] = Self(primary: cards[index].primary, nested: cards[index].nested + [section])
+                if !cards[index].nested.contains(where: { $0.id == section.id }) {
+                    cards[index] = Self(primary: cards[index].primary, nested: cards[index].nested + [section])
+                }
+            } else if let existingIndex = primaryIndices[section.id] {
+                let existing = cards[existingIndex].primary
+                var seenAgents = Set(existing.agents.map(\.id))
+                let mergedAgents = existing.agents + section.agents.filter { seenAgents.insert($0.id).inserted }
+                let merged = ConsoleWorkspaceSection(
+                    id: existing.id,
+                    title: existing.title,
+                    hostName: existing.hostName,
+                    agents: mergedAgents,
+                    isCollapsed: existing.isCollapsed,
+                    parentID: existing.parentID,
+                    checkout: existing.checkout ?? section.checkout,
+                    pathText: existing.pathText ?? section.pathText)
+                cards[existingIndex] = Self(primary: merged, nested: cards[existingIndex].nested)
             } else {
+                primaryIndices[section.id] = cards.count
                 cards.append(Self(primary: section, nested: []))
             }
         }
@@ -879,9 +900,10 @@ final class ConsoleListPresentationStore {
             let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
                 ? [:]
                 : Dictionary(
-                    uniqueKeysWithValues: ordered.compactMap { row in
+                    ordered.compactMap { row in
                         console.recentActivityDate(for: row).map { (row.id, $0) }
-                    })
+                    },
+                    uniquingKeysWith: { max($0, $1) })
             let hostFiltered =
                 filteredHostIDs.isEmpty
                 ? ordered
@@ -1084,9 +1106,11 @@ final class ConsoleListPresentationStore {
         let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
         let agentPositions = Dictionary(searched.enumerated().map { ($0.element.id, $0.offset) },
                                         uniquingKeysWith: { first, _ in first })
+        var seenHostIDs: Set<Host.ID> = []
         return groups.flatMap { group -> [ConsoleWorkspaceSection] in
             let serverTrees = group.servers.enumerated().flatMap { serverOffset, host
                 -> [(rank: Int, serverOffset: Int, treeOffset: Int, sections: [ConsoleWorkspaceSection])] in
+                guard seenHostIDs.insert(host.id).inserted else { return [] }
                 let hostAgents = agentsByHost[host.id] ?? []
                 let buckets = Dictionary(grouping: hostAgents, by: \.agent.workspaceID)
                 var order: [String] = []
@@ -1570,9 +1594,10 @@ final class ConsoleListPresentationStore {
             let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
                 ? [:]
                 : Dictionary(
-                    uniqueKeysWithValues: ordered.compactMap { row in
+                    ordered.compactMap { row in
                         console.recentActivityDate(for: row).map { (row.id, $0) }
-                    })
+                    },
+                    uniquingKeysWith: { max($0, $1) })
             let issuesByHost = Dictionary(
                 issues.map { ($0.hostID, $0) },
                 uniquingKeysWith: { first, _ in first })
@@ -1609,9 +1634,10 @@ final class ConsoleListPresentationStore {
         let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
             ? [:]
             : Dictionary(
-                uniqueKeysWithValues: agents.compactMap { row in
+                agents.compactMap { row in
                     console.recentActivityDate(for: row).map { (row.id, $0) }
-                })
+                },
+                uniquingKeysWith: { max($0, $1) })
         return workspaceSections(
             hosts: hosts,
             agents: agents,
@@ -1672,9 +1698,10 @@ final class ConsoleListPresentationStore {
             let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
                 ? [:]
                 : Dictionary(
-                    uniqueKeysWithValues: ordered.compactMap { row in
+                    ordered.compactMap { row in
                         console.recentActivityDate(for: row).map { (row.id, $0) }
-                    })
+                    },
+                    uniquingKeysWith: { max($0, $1) })
             let cards = ConsoleWorkspaceCard.cards(
                 workspaceSections(
                     hosts: hosts,

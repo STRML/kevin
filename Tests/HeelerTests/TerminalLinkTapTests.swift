@@ -509,4 +509,113 @@ struct TerminalLinkTapTests {
             gridColumns: hit.gridColumns)
         #expect(url == expected)
     }
+
+    @Test("TerminalHistoryScrollView strictly allows http/https via confirmation prompt and rejects unsafe schemes")
+    func historyScrollViewWebURLStrictlyEnforcesHTTPAndHTTPSOnly() throws {
+        let rows = [
+            "safe1 https://example.com/docs",
+            "safe2 http://example.org/help",
+            "bad1  javascript:alert(1)",
+            "bad2  file:///var/empty/secret",
+            "bad3  ssh://example.com",
+            "bad4  data:text/html,hi",
+            "bad5  ftp://example.com/file",
+            "bad6  mailto:test@example.com",
+        ]
+        let grid = CmuxGrid(
+            surfaceID: "surf-g8",
+            renderEpoch: "epoch-1",
+            columns: 80,
+            rows: rows.count,
+            isFull: true,
+            activeScreen: .primary,
+            modes: [],
+            rowSpans: rows.enumerated().map { CmuxGrid.Span(row: $0.offset, column: 0, text: $0.element) },
+            scrollbackSpans: [],
+            scrollbackRows: 0,
+            historyRows: 0,
+            rowSpaceRevision: 1,
+            anchor: "screen")
+
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 640, height: 128))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 80,
+            rows: rows.count,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+        historyView.ingest(grid)
+        historyView.isHidden = false
+        historyView.layoutIfNeeded()
+
+        let prompt = TerminalLinkPromptState()
+        var opened: [URL] = []
+        historyView.onOpenLink = { url in prompt.request(url) }
+
+        // Row 0: https://example.com/docs at col 10 -> x = 84, y = 8.
+        let httpsPoint = CGPoint(x: 84, y: 8)
+        #expect(historyView.webURL(at: httpsPoint) == URL(string: "https://example.com/docs"))
+        #expect(historyView.handleTap(at: httpsPoint))
+        #expect(prompt.pending?.url == URL(string: "https://example.com/docs"))
+        #expect(opened.isEmpty)
+        prompt.confirm { opened.append($0) }
+        #expect(opened == [try #require(URL(string: "https://example.com/docs"))])
+
+        // Row 1: http://example.org/help at col 10 -> x = 84, y = 24.
+        #expect(historyView.handleTap(at: CGPoint(x: 84, y: 24)))
+        #expect(prompt.pending?.url == URL(string: "http://example.org/help"))
+        prompt.cancel()
+
+        // Rows 2..7: every non-http(s) scheme must be rejected with zero prompts.
+        for rowIdx in 2..<rows.count {
+            let point = CGPoint(x: 84, y: CGFloat(rowIdx) * 16 + 8)
+            #expect(historyView.webURL(at: point) == nil, "row \(rowIdx) must not resolve as a web URL")
+            #expect(!historyView.handleTap(at: point))
+            #expect(prompt.pending == nil)
+        }
+    }
+
+    @Test("Tapping while selection is active clears selection without opening a link underneath")
+    func historyScrollViewTapClearsSelectionBeforeOpeningLink() {
+        let rows = ["visit https://example.com/page"]
+        let grid = CmuxGrid(
+            surfaceID: "surf-sel-tap",
+            renderEpoch: "epoch-1",
+            columns: 80,
+            rows: 1,
+            isFull: true,
+            activeScreen: .primary,
+            modes: [],
+            rowSpans: [CmuxGrid.Span(row: 0, column: 0, text: rows[0])],
+            scrollbackSpans: [],
+            scrollbackRows: 0,
+            historyRows: 0,
+            rowSpaceRevision: 1,
+            anchor: "screen")
+
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 640, height: 16))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 80,
+            rows: 1,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+        historyView.ingest(grid)
+        historyView.isHidden = false
+        historyView.layoutIfNeeded()
+
+        var prompted: [URL] = []
+        historyView.onOpenLink = { prompted.append($0) }
+
+        let linkPoint = CGPoint(x: 84, y: 8)
+        #expect(historyView.beginSelection(at: linkPoint))
+        #expect(historyView.hasSelection)
+        #expect(historyView.handleTap(at: linkPoint))
+        #expect(!historyView.hasSelection)
+        #expect(prompted.isEmpty)
+    }
 }
