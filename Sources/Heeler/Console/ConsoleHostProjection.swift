@@ -260,6 +260,15 @@ protocol CheckedComposerSend: AnyObject {
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?
     ) async -> CheckedSendOutcome
 
+    /// Sends `text`, typing a literal unbracketed `!` before pasting the
+    /// command body ONLY when `asShellCommand` is explicitly `true` (user
+    /// tapped Run Command in Chat or submitted from the Terminal Composer).
+    /// Automated callers such as Coordinator never pass `asShellCommand: true`.
+    func send(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?,
+        asShellCommand: Bool
+    ) async -> CheckedSendOutcome
+
     /// The ticket for a paste of this Send's own that is in the program's
     /// input box with Enter known never to have left, so the Composer may
     /// offer to submit it. Each paste invalidates the one before, and Enter
@@ -274,6 +283,13 @@ protocol CheckedComposerSend: AnyObject {
 
 extension CheckedComposerSend {
     var withheldTicket: UUID? { nil }
+
+    func send(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?,
+        asShellCommand _: Bool
+    ) async -> CheckedSendOutcome {
+        await send(text, route: route, attach: attach, verifying: verifying)
+    }
 
     func submitWithheld(ticket _: UUID, verifying _: ComposerWriteVerification?) async -> CheckedSendOutcome {
         .refused(.inputNotReady(String(localized: "Nothing from Kevin is waiting in the input box.")))

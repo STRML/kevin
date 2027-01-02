@@ -165,11 +165,15 @@ struct ComposerDeliveryPolicy: Sendable {
     /// Whether this policy's program supports running an explicit `! <command>`
     /// shell command from Chat after user confirmation.
     var supportsShellCommand = false
+    /// Whether the backend may split a leading `! <command>` into a literal
+    /// unbracketed `!` keystroke plus pasted body. Enabled only after explicit
+    /// Run Command confirmation in Chat or in the user's Terminal Composer.
+    var submitsAsShellCommand = false
 
     static let terminal = ComposerDeliveryPolicy(
         route: .terminal, insertsIntoAttachWhenBlocked: true, outgoingText: { $0 },
         validate: { _ in nil }, preflight: nil, verify: nil,
-        allowsWriteInWhenBlocked: true)
+        allowsWriteInWhenBlocked: true, submitsAsShellCommand: true)
 
     @MainActor func activeBlockedWriteInTarget(fallback: TerminalWriteInTarget? = nil) -> TerminalWriteInTarget? {
         guard allowsWriteInWhenBlocked || route == .terminal else { return nil }
@@ -270,6 +274,7 @@ struct ComposerDeliveryPolicy: Sendable {
             }
             return baseOutgoing(text)
         }
+        policy.submitsAsShellCommand = true
         return policy
     }
 

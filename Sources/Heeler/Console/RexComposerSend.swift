@@ -47,10 +47,18 @@ final class RexComposerSend: CheckedComposerSend {
     /// `attach` is the terminal the user is viewing, which only records what
     /// was submitted: the draft itself goes on the control link either way.
     func send(_ text: String, route: ComposerRoute = .terminal, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil) async -> Outcome {
+        await send(text, route: route, attach: attach, verifying: verifying, asShellCommand: false)
+    }
+
+    func send(
+        _ text: String, route: ComposerRoute = .terminal, attach: AgentAttachStore?,
+        verifying: ComposerWriteVerification? = nil, asShellCommand: Bool
+    ) async -> Outcome {
         let previous = lastSend
         let send = Task {
             _ = await previous?.value
-            let outcome = await deliver(text, route: route, attach: attach, verifying: verifying)
+            let outcome = await deliver(
+                text, route: route, attach: attach, verifying: verifying, asShellCommand: asShellCommand)
             if outcome == .outcomeUnknown { lastSendHasNoAnswer = true }
             return outcome
         }
@@ -60,7 +68,10 @@ final class RexComposerSend: CheckedComposerSend {
 
     // MARK: Checked steps
 
-    private func deliver(_ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?) async -> Outcome {
+    private func deliver(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?,
+        verifying: ComposerWriteVerification?, asShellCommand: Bool
+    ) async -> Outcome {
         guard let projection = projection() else { return .failed(Self.notConnected) }
         guard projection.admits(corePin) else { return .refused(.inputNotReady(Self.serverGone)) }
         let requests: RexBlockRequests
@@ -115,7 +126,9 @@ final class RexComposerSend: CheckedComposerSend {
 
         var pasteStart = clock.now()
         let bodyToPaste: String
-        if let shellBody = ChatSendRules.shellCommandBody(in: text),
+        var typedShellBang = false
+        if asShellCommand,
+           let shellBody = ChatSendRules.shellCommandBody(in: text),
            ChatProgram(rawValue: held.kind)?.supportsShellMode == true
         {
             switch await sendInLane([.text("!")], on: requests, check: { @MainActor in
@@ -128,7 +141,8 @@ final class RexComposerSend: CheckedComposerSend {
                     pasteStart = self.clock.now()
                 }
             }) {
-            case .success(.sent): break
+            case .success(.sent):
+                typedShellBang = true
             case .success(.notSent(let failure)):
                 return failure?.kind == .notFound ? .refused(.inputNotReady(Self.agentEnded)) : .failed(Self.notConnected)
             case .success(.unknown): return .outcomeUnknown
@@ -142,18 +156,28 @@ final class RexComposerSend: CheckedComposerSend {
         switch await sendInLane([.paste(bodyToPaste)], on: requests, check: { @MainActor in
             try await self.stillHeld(held, on: requests, in: projection)
             if route == .chat, !(await self.admitsPick(held, in: projection, verifying: verifying)) {
-                throw Halt(outcome: .refused(.inputNotReady(AgentChatStore.rexUnconfirmedConversation)))
+                throw Halt(
+                    outcome: typedShellBang
+                        ? .refused(.notSubmitted(AgentChatStore.rexUnconfirmedAfterPaste))
+                        : .refused(.inputNotReady(AgentChatStore.rexUnconfirmedConversation)))
             }
-            if let verifying {
+            if !typedShellBang, let verifying {
                 if let refusal = await verifying.refusal() { throw Halt(outcome: .refused(refusal)) }
                 pasteStart = self.clock.now()
             }
         }) {
         case .success(.sent): break
         case .success(.notSent(let failure)):
+            if typedShellBang {
+                return .refused(.notSubmitted(Self.shellBangLeftInInput))
+            }
             return failure?.kind == .notFound ? .refused(.inputNotReady(Self.agentEnded)) : .failed(Self.notConnected)
         case .success(.unknown): return .outcomeUnknown
-        case .failure(let halt): return halt.outcome
+        case .failure(let halt):
+            if typedShellBang, case .refused(.inputNotReady(let msg)) = halt.outcome {
+                return .refused(.notSubmitted(msg))
+            }
+            return halt.outcome
         }
 
         let submitted = await sendInLane([.text(submit)], on: requests, check: { @MainActor in
@@ -177,6 +201,9 @@ final class RexComposerSend: CheckedComposerSend {
         case .failure(let halt): return halt.outcome
         }
     }
+
+    private static let shellBangLeftInInput = String(
+        localized: "Typed !, but the command couldn't be pasted. Check the terminal before trying again.")
 
     private func admitsPick(
         _ held: RexAgentHolder, in projection: RexConsoleProjection, verifying: ComposerWriteVerification?

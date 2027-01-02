@@ -1193,7 +1193,9 @@ final class AgentComposerStore: ComposerDraftOperations {
         guard TerminalTextSafety.containsOnlySafeScalars(outgoing) else {
             return fail(id, message: Self.unsafeTextMessage)
         }
-        let outcome = await checkedSend.send(outgoing, route: policy.route, attach: policy.coreAttach, verifying: policy.writeVerification)
+        let outcome = await checkedSend.send(
+            outgoing, route: policy.route, attach: policy.coreAttach, verifying: policy.writeVerification,
+            asShellCommand: policy.submitsAsShellCommand)
         if case .refused(.agentBlocked) = outcome,
            let writeIn = activeWriteInTarget(for: policy)
         {

@@ -65,14 +65,17 @@ extension ComposerDeliveryPolicy {
                 return .inputNotReady(Self.unreadableScreenReason(error))
             }
             let liveActivity = activity()
+            let overriddenBlocked: Bool
             let effectiveActivity: ChatAgentActivity
             if liveActivity == .blocked, program != .codex, screenClearedBlocked?() == true {
                 if case .none = BlockedDialogParser.parse(screen, program: program) {
+                    overriddenBlocked = true
                     effectiveActivity = .unknown
                 } else {
                     return .agentBlocked
                 }
             } else {
+                overriddenBlocked = false
                 effectiveActivity = liveActivity
             }
             switch PreSendGate.check(screen, program: program, activity: effectiveActivity) {
@@ -81,6 +84,9 @@ extension ComposerDeliveryPolicy {
             case .holdBlocked:
                 return .agentBlocked
             case .hold(let state):
+                // Only an empty input box may override a stale Blocked status;
+                // never offer Send Anyway over an overlay or unknown box while Blocked.
+                if overriddenBlocked { return .agentBlocked }
                 if state.allowsSendAnyway {
                     if let hardHold = InputBoxStateDetector.hardHold(in: screen, program: program) {
                         return .inputNotReady(

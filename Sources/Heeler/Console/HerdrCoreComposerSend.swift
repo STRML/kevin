@@ -129,10 +129,18 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
 
     /// `attach` is the one the user is viewing, in the window sending. Chat has none.
     func send(_ text: String, route: ComposerRoute = .terminal, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil) async -> Outcome {
+        await send(text, route: route, attach: attach, verifying: verifying, asShellCommand: false)
+    }
+
+    func send(
+        _ text: String, route: ComposerRoute = .terminal, attach: AgentAttachStore?,
+        verifying: ComposerWriteVerification? = nil, asShellCommand: Bool
+    ) async -> Outcome {
         let previous = lastSend
         let send = Task {
             _ = await previous?.value
-            let outcome = await deliver(text, route: route, attach: attach, verifying: verifying)
+            let outcome = await deliver(
+                text, route: route, attach: attach, verifying: verifying, asShellCommand: asShellCommand)
             if outcome == .outcomeUnknown { lastSendHasNoAnswer = true }
             return outcome
         }
@@ -142,7 +150,10 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
 
     // MARK: The steps
 
-    private func deliver(_ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?) async -> Outcome {
+    private func deliver(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?,
+        verifying: ComposerWriteVerification?, asShellCommand: Bool
+    ) async -> Outcome {
         guard let projection = projection() else { return .failed(Self.notConnected) }
         guard projection.admits(corePin) else { return .refused(.inputNotReady(Self.coreGone)) }
         if lastSendHasNoAnswer { return await settleLastSend(in: projection) }
@@ -212,13 +223,18 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
         if let refusal = await verifying?.refusal() { return .refused(refusal) }
         let pasteStart = clock.now()
         let bodyToPaste: String
-        if let shellBody = ChatSendRules.shellCommandBody(in: text),
+        var typedShellBang = false
+        if asShellCommand,
+           let shellBody = ChatSendRules.shellCommandBody(in: text),
            ChatProgram(rawValue: held.agent.kind)?.supportsShellMode == true
         {
             switch await write(Data("!".utf8), on: seat) {
-            case .left: break
-            case .notLeft: return .failed(Self.notConnected)
-            case .unknown: return .outcomeUnknown
+            case .left:
+                typedShellBang = true
+            case .notLeft:
+                return .failed(Self.notConnected)
+            case .unknown:
+                return .outcomeUnknown
             }
             try? await clock.sleep(.milliseconds(100))
             bodyToPaste = shellBody
@@ -228,7 +244,8 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
         let paste = TerminalBracketedPaste.encode(bodyToPaste, bracketed: true)
         switch await write(paste, on: seat) {
         case .left: break
-        case .notLeft: return .failed(Self.notConnected)
+        case .notLeft:
+            return typedShellBang ? .refused(.notSubmitted(Self.shellBangLeftInInput)) : .failed(Self.notConnected)
         case .unknown: return .outcomeUnknown
         }
 
@@ -251,6 +268,9 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
             return .outcomeUnknown
         }
     }
+
+    private static let shellBangLeftInInput = String(
+        localized: "Typed !, but the command couldn't be pasted. Check the terminal before trying again.")
 
     /// Nothing goes while the Host stays silent. Its answer says what was queued has
     /// left, since the writer keeps order, and so that it may be in the Agent's input,

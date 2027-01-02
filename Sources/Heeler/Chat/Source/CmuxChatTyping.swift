@@ -170,8 +170,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             } else {
                 delivery = try await lease.write(input)
             }
-            // A queued paste shows on no screen yet, so the next input waits until the user has looked.
-            if delivery == .queued, case .paste = input { state.needsSettlement = true }
+            // A queued paste or literal `!` shows on no screen yet, so the next input waits until the user has looked.
+            if delivery == .queued {
+                switch input {
+                case .paste, .text:
+                    state.needsSettlement = true
+                case .keys:
+                    break
+                }
+            }
             return delivery
         } catch {
             if !(error is TerminalAttachInputError || error is Refusal
@@ -266,7 +273,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     func send(
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil
     ) async -> CheckedSendOutcome {
-        await send(text, route: route, verifying: verifying, current: nil)
+        await send(text, route: route, verifying: verifying, current: nil, asShellCommand: false)
+    }
+
+    func send(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil,
+        asShellCommand: Bool
+    ) async -> CheckedSendOutcome {
+        await send(text, route: route, verifying: verifying, current: nil, asShellCommand: asShellCommand)
     }
 
     /// `current` says whether whoever sends is still the projection that
@@ -274,7 +288,8 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     /// the bound conversation.
     func send(
         _ text: String, route: ComposerRoute, verifying: ComposerWriteVerification?,
-        current: (@MainActor @Sendable () -> Bool)?
+        current: (@MainActor @Sendable () -> Bool)?,
+        asShellCommand: Bool = false
     ) async -> CheckedSendOutcome {
         let expected = inputHolder
         let started = clock.now()
@@ -311,11 +326,16 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                         return .refused(.inputNotReady(hold))
                     }
                     try Task.checkCancellation()
-                    if let shellBody = Self.shellCommandBodyToType(text, before: before) {
+                    if asShellCommand, let shellBody = Self.shellCommandBodyToType(text, before: before) {
                         didAttemptWrite = true
                         return await self.sendShellCommand(
                             shellBody, route: route, on: lease, before: before,
                             verifying: verifying, current: current)
+                    }
+                    if !asShellCommand, Self.isShellMode(before.screen, program: before.holder.program) {
+                        let reason = InputBoxState.shellMode("").holdReason(for: before.holder.program)
+                        logSendFailure("shellModeHeld", route: route, snapshot: before)
+                        return .refused(.inputNotReady(reason))
                     }
                     let pasted: CmuxChatDelivery
                     state.withheld = nil
@@ -678,6 +698,10 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
 
         try? await clock.sleep(.milliseconds(100))
+        if let refusal = await verifying?.refusal(staged: "!" + shellBody) {
+            logSendFailure("refusedAfterShellPasteVerification:\(refusal.message)", route: route, snapshot: afterBang)
+            return .refused(refusal)
+        }
         guard let afterPaste = try? await lease.read(),
               afterPaste.holder == before.holder,
               afterPaste.showsLiveRows, !afterPaste.blocked, afterPaste.bracketedPaste, !Task.isCancelled
