@@ -4343,22 +4343,25 @@ struct BlockedCardStoreTests {
         #expect(await pair.secondPane.keys == [["1"]])
     }
 
-    /// The disarmed time is for the card, so a read slower than it doesn't
-    /// bring the card up armed.
-    @Test func aCardThatShowsLateAfterAJumpStillStartsDisarmed() async throws {
+    /// The disarmed time is for a card the user can see: neither a card read
+    /// before Chat shows nor a Chat still without one spends any of it.
+    @Test(arguments: [false, true])
+    func aCardThatShowsLateAfterAJumpStillStartsDisarmed(chatShowsFirst: Bool) async throws {
         let pair = try await JumpPair(second: try ScreenFixture.screen("claude-31-par-second"))
         defer { pair.end() }
+        let (second, clock) = (pair.second, pair.secondClock)
         await pair.firstPane.react(to: ["1"], with: try ScreenFixture.screen("claude-29-c3-after-immediate"))
         await pair.first.perform(.choose(ordinal: 1), shownCard: try pair.card(of: pair.first))
-        #expect(pair.second.isDisarmed)
-        #expect(!pair.secondClock.isParked(for: .milliseconds(600)))
-        pair.secondClock.advance(.seconds(5))
 
-        await pair.second.refresh()
-        #expect(!pair.secondClock.isParked(for: .milliseconds(600)))
-        pair.second.show()
-        try #require(await pair.secondClock.parks(for: .milliseconds(600)))
-        await pair.second.perform(.choose(ordinal: 1), shownCard: try pair.card(of: pair.second))
+        await pair.secondPane.failReads(chatShowsFirst)
+        if chatShowsFirst { second.show() } else { await second.refresh() }
+        #expect(await !clock.pass(.milliseconds(600), within: .milliseconds(200)))
+        #expect(second.isDisarmed)
+
+        await pair.secondPane.failReads(false)
+        if chatShowsFirst { await second.refresh() } else { second.show() }
+        try #require(await clock.parks(for: .milliseconds(600)))
+        await second.perform(.choose(ordinal: 1), shownCard: try pair.card(of: second))
         #expect(await pair.secondPane.keys.isEmpty)
     }
 
