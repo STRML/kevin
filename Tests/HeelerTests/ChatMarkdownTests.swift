@@ -920,23 +920,33 @@ struct ChatMarkdownTests {
         #expect(usedIncrementalState, "Expected incremental state to engage on multi-paragraph stream")
     }
 
-    @Test("Code render cache keys by canonical language and preserves image links")
+    @Test("Code is colored by its language and keeps its image links")
     @MainActor
-    func codeRenderCacheHighlightsAndPreservesLinks() {
-        let cache = ChatMarkdownRenderCache(maximumEntries: 8, observesMemoryWarning: false)
-        let swift = AttributedString("let path = \"shot.png\"")
-        let highlighted = cache.renderedCode(swift, language: "swift", opensImages: false, enablesFileLinks: false)
-        #expect(highlighted.runs.contains { $0.foregroundColor != nil })
-        #expect(cache.count == 1)
+    func codeIsHighlightedByItsLanguageAndKeepsItsLinks() throws {
+        func code(_ source: String, canOpenImages: Bool = false) throws -> NSAttributedString {
+            let typography = ChatMarkdownNativeTypography(
+                traits: .current, isMuted: false, canOpenImages: canOpenImages, canOpenFiles: false)
+            let prepared = ChatMarkdownNativePreparedBlock.build(
+                from: try #require(ChatMarkdown.blocks(from: source).first), payload: nil,
+                fonts: ChatMarkdownNativeFontPack(typography: typography))
+            guard case .code(let text, _, _) = prepared else { throw CancellationError() }
+            return text
+        }
+        func colors(in text: NSAttributedString) -> Set<UIColor> {
+            var found: Set<UIColor> = []
+            text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+                if let color = value as? UIColor { found.insert(color) }
+            }
+            return found
+        }
+        let body = "let path = \"/var/empty/shot.png\""
+        #expect(try colors(in: code("```swift\n\(body)\n```")).count > 1)
+        #expect(try colors(in: code("```\n\(body)\n```")) == [.label])
 
-        // Same canonical family alias hits the cache.
-        _ = cache.renderedCode(swift, language: "Swift", opensImages: false, enablesFileLinks: false)
-        #expect(cache.count == 1)
-
-        // Plaintext without links bypasses highlighting and caching.
-        let plain = cache.renderedCode(swift, language: nil, opensImages: false, enablesFileLinks: false)
-        #expect(plain.runs.allSatisfy { $0.foregroundColor == nil })
-        #expect(cache.count == 1)
+        let linked = try code("```swift\n\(body)\n```", canOpenImages: true)
+        let path = (linked.string as NSString).range(of: "shot.png")
+        let url = try #require(linked.attribute(.link, at: path.location, effectiveRange: nil) as? URL)
+        #expect(ChatImageLink.opening(url)?.path == "/var/empty/shot.png")
     }
 
     @Test("A source of exactly 48 KB still parses; one byte more does not")
