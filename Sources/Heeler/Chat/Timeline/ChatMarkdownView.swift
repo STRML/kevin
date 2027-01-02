@@ -342,6 +342,7 @@ struct ChatMarkdownView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.chatImageOpener) private var imageOpener
     @Environment(\.chatMarkdownReadsAsOne) private var readsAsOne
+    @Environment(\.chatMarkdownOffersCopy) private var offersCopy
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     private struct BlockEntry: Identifiable {
@@ -388,7 +389,8 @@ struct ChatMarkdownView: View {
             ChatMarkdownNativeDocumentView(
                 blocks: blocks,
                 typography: nativeTypography(),
-                linkActions: blocks.contains(where: \.hasAnyLinks) ? linkActions() : nil)
+                linkActions: linkActions(),
+                offersCopy: offersCopy)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             let style = ChatMarkdownBlockStyle(
@@ -670,6 +672,9 @@ extension EnvironmentValues {
     /// message (`accessibilityElement(children: .combine)`). That element
     /// leaves out what a scroll view holds.
     @Entry var chatMarkdownReadsAsOne = false
+    /// Whether a long press on a block offers to copy it. Chat's rows have a
+    /// menu of their own for that.
+    @Entry var chatMarkdownOffersCopy = true
 }
 
 extension View {
@@ -2751,8 +2756,16 @@ enum ChatMarkdownSpeech {
         in block: ChatMarkdownBlock, opensImages: Bool, opensFiles: Bool
     ) -> [(title: String, url: URL)] {
         guard block.hasAnyLinks else { return [] }
+        return links(
+            in: [block.content] + (block.table?.rows.flatMap { $0 } ?? []),
+            opensImages: opensImages, opensFiles: opensFiles)
+    }
+
+    static func links(
+        in contents: [AttributedString], opensImages: Bool, opensFiles: Bool
+    ) -> [(title: String, url: URL)] {
         var links: [(title: String, url: URL)] = []
-        for content in [block.content] + (block.table?.rows.flatMap { $0 } ?? []) {
+        for content in contents {
             var previous: URL?
             for run in ChatMarkdownBlockPayload.runs(of: content) {
                 let url = (opensImages ? run.imageLink : nil) ?? (opensFiles ? run.fileLink : nil) ?? run.link
@@ -2773,19 +2786,14 @@ enum ChatMarkdownSpeech {
     @MainActor
     static func innerActions(
         of blocks: [ChatMarkdownBlock], linkActions: ChatMarkdownLinkActions
-    ) -> [UIAccessibilityCustomAction] {
+    ) -> [(name: String, perform: @MainActor () -> Void)] {
         blocks.flatMap { block in
-            var actions = links(in: block, opensImages: false, opensFiles: linkActions.fileOpener != nil).map { link in
-                UIAccessibilityCustomAction(name: link.title) { _ in
-                    _ = linkActions.handle(link.url)
-                    return true
+            var actions: [(name: String, perform: @MainActor () -> Void)] =
+                links(in: block, opensImages: false, opensFiles: linkActions.fileOpener != nil).map { link in
+                    (link.title, { _ = linkActions.handle(link.url) })
                 }
-            }
             if case .code = block.kind {
-                actions.append(UIAccessibilityCustomAction(name: String(localized: "Copy code")) { _ in
-                    ChatMarkdownView.copyCodeToPasteboard(block.text)
-                    return true
-                })
+                actions.append((String(localized: "Copy code"), { ChatMarkdownView.copyCodeToPasteboard(block.text) }))
             }
             return actions
         }
@@ -2916,8 +2924,7 @@ enum ChatMarkdownNativePreparedBlock {
         markerSize: CGSize,
         body: NSAttributedString,
         singleLineCandidate: Bool,
-        fallbackLineHeight: CGFloat,
-        taskLabel: String? = nil)
+        fallbackLineHeight: CGFloat)
     case code(NSAttributedString, measuredSize: CGSize, headerLanguage: String?)
     case table(ChatMarkdownNativePreparedTable)
     case thematicBreak
@@ -3006,8 +3013,7 @@ enum ChatMarkdownNativePreparedBlock {
                 markerSize: markerSize,
                 body: bodyAttr,
                 singleLineCandidate: single,
-                fallbackLineHeight: ceil(fonts.body.lineHeight),
-                taskLabel: ChatMarkdownSpeech.taskLabel(for: marker))
+                fallbackLineHeight: ceil(fonts.body.lineHeight))
 
         case .code(let language):
             var highlighted: NSAttributedString = ChatCodeSyntaxHighlighter.attributedCode(
@@ -3581,6 +3587,7 @@ final class ChatMarkdownTableGridUIView: ChatMarkdownStripCanvasView {
     }
 
     func resetForPool() {
+        accessibilityElements = nil
         prepared = nil
         rowHeights = []
         totalWidth = 0
@@ -4437,7 +4444,6 @@ final class ChatMarkdownDocumentUIView: UIView {
 
         let blockID: UInt64
         let hasLinks: Bool
-        let taskLabel: String?
         let blockFrame: CGRect
         let quoteBars: [CGRect]
         let kind: Kind
@@ -4491,6 +4497,23 @@ final class ChatMarkdownDocumentUIView: UIView {
     private(set) var codeCardPool: [ChatMarkdownCodeCardUIView] = []
     private(set) var tableScrollPool: [ChatMarkdownTableScrollUIView] = []
     var linkActions: ChatMarkdownLinkActions?
+    /// Whether a long press offers to copy the block under it.
+    var offersCopy = false {
+        didSet {
+            guard offersCopy != oldValue else { return }
+            if offersCopy {
+                addInteraction(copyMenu)
+                addGestureRecognizer(copyPress)
+            } else {
+                removeInteraction(copyMenu)
+                removeGestureRecognizer(copyPress)
+            }
+        }
+    }
+    private lazy var copyMenu = UIEditMenuInteraction(delegate: self)
+    private lazy var copyPress = UILongPressGestureRecognizer(target: self, action: #selector(showCopyMenu(_:)))
+    private var cachedElements: [Any]?
+    private var blockElements: [UInt64: (frame: CGRect, elements: [UIAccessibilityElement])] = [:]
     private lazy var linkTapGesture: UITapGestureRecognizer = {
         let gesture = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
         gesture.cancelsTouchesInView = false
@@ -4586,6 +4609,7 @@ final class ChatMarkdownDocumentUIView: UIView {
             overrideUserInterfaceStyle = typography.colorScheme == .dark ? .dark : .light
             blockHeightCache.removeAll(keepingCapacity: true)
             tableLayoutCache.removeAll(keepingCapacity: true)
+            blockElements = [:]
             previousLayout = nil
             previousLayoutValidPrefixCount = 0
             lastLayoutEnv = nil
@@ -4611,6 +4635,7 @@ final class ChatMarkdownDocumentUIView: UIView {
         }
 
         currentBlocks = blocks
+        cachedElements = nil
 
         if commonPrefix == 0 {
             currentRenderIDs.removeAll(keepingCapacity: true)
@@ -4722,7 +4747,6 @@ final class ChatMarkdownDocumentUIView: UIView {
 
             let blockHeight: CGFloat
             let itemKind: LayoutItem.Kind
-            var taskLabel: String?
 
             switch prepared {
             case .text(let attr, let singleLineCandidate, let fallbackLineHeight):
@@ -4740,8 +4764,7 @@ final class ChatMarkdownDocumentUIView: UIView {
                 blockHeight = height
                 itemKind = .text(attr, CGRect(x: contentX, y: y, width: contentWidth, height: height))
 
-            case .listItem(let markerAttr, let markerSize, let bodyAttr, let singleLineCandidate, let fallbackLineHeight, let itemTaskLabel):
-                taskLabel = itemTaskLabel
+            case .listItem(let markerAttr, let markerSize, let bodyAttr, let singleLineCandidate, let fallbackLineHeight):
                 let markerColWidth = max(indent - 6, markerSize.width)
                 let markerX = contentX + markerColWidth - markerSize.width
                 let bodyX = contentX + markerColWidth + markerSpacing
@@ -4832,7 +4855,6 @@ final class ChatMarkdownDocumentUIView: UIView {
             items.append(LayoutItem(
                 blockID: block.renderID,
                 hasLinks: block.hasAnyLinks,
-                taskLabel: taskLabel,
                 blockFrame: CGRect(x: leadingIndent, y: y, width: max(1, width - leadingIndent), height: blockHeight),
                 quoteBars: quoteBars,
                 kind: itemKind))
@@ -5186,6 +5208,7 @@ final class ChatMarkdownDocumentUIView: UIView {
 
         lastLayoutEnv = currentEnv
         laidOutPrefixLimit = itemCount
+        cachedElements = nil
     }
 
     func linkURL(at point: CGPoint) -> URL? {
@@ -5301,27 +5324,135 @@ final class ChatMarkdownDocumentUIView: UIView {
         return attr.attribute(.link, at: charIndex, effectiveRange: nil) as? URL
     }
 
-    /// Lazily exposes plain text, task labels, and code-block copy controls only
-    /// when UIKit / XCUITest queries the accessibility tree (zero scroll cost).
+    // MARK: Accessibility
+
+    /// One element a block, a table's cells apart, each with its links as
+    /// actions, and every code block's Copy button. Built only when something
+    /// asks; a block that did not change keeps its elements, so VoiceOver
+    /// keeps its place while an answer streams.
     override var accessibilityElements: [Any]? {
         get {
-            var elements: [Any] = []
-            let plainText = currentBlocks.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
-            if !plainText.isEmpty {
-                let textElement = UIAccessibilityElement(accessibilityContainer: self)
-                let taskLabels = cachedLayout?.items.compactMap(\.taskLabel) ?? []
-                textElement.accessibilityLabel = taskLabels.isEmpty
-                    ? plainText
-                    : plainText + ", " + taskLabels.joined(separator: ", ")
-                textElement.accessibilityFrameInContainerSpace = bounds
-                elements.append(textElement)
+            if let cachedElements { return cachedElements }
+            guard bounds.width > 0 else { return [] }
+            layoutIfNeeded()
+            let snapshot = buildOrReuseSnapshot(forWidth: bounds.width)
+            var kept: [UInt64: (frame: CGRect, elements: [UIAccessibilityElement])] = [:]
+            var built: [Any] = []
+            for (block, item) in zip(currentBlocks, snapshot.items) {
+                let elements: [UIAccessibilityElement]
+                if let known = blockElements[block.renderID], known.frame == item.blockFrame {
+                    elements = known.elements
+                } else {
+                    elements = makeElements(for: block, item)
+                }
+                kept[block.renderID] = (item.blockFrame, elements)
+                switch item.kind {
+                case .scrollingTable(let blockID, _, _, _, _, _):
+                    guard let table = tableScrollPool.first(where: { $0.lastBlockID == blockID }) else { continue }
+                    table.gridView.accessibilityElements = elements
+                    built.append(table.gridView)
+                case .code(let blockID, _, _, _, _, _):
+                    if let card = codeCardPool.first(where: { !$0.isHidden && $0.blockID == blockID }) {
+                        built.append(card.copyButton)
+                    }
+                    built += elements
+                default:
+                    built += elements
+                }
             }
-            for card in codeCardPool where !card.isHidden {
-                elements.append(card.copyButton)
-            }
-            return elements
+            blockElements = kept
+            cachedElements = built
+            return built
         }
         set {}
+    }
+
+    private func makeElements(for block: ChatMarkdownBlock, _ item: LayoutItem) -> [UIAccessibilityElement] {
+        switch item.kind {
+        case .inlineTable(_, let totalWidth, let rowHeights, let frame):
+            return cellElements(of: block, in: self, origin: frame.origin, totalWidth: totalWidth, rowHeights: rowHeights)
+        case .scrollingTable(let blockID, _, let totalWidth, let rowHeights, _, _):
+            guard let table = tableScrollPool.first(where: { $0.lastBlockID == blockID }) else { return [] }
+            return cellElements(
+                of: block, in: table.gridView, origin: .zero, totalWidth: totalWidth, rowHeights: rowHeights)
+        default:
+            let label = ChatMarkdownSpeech.label(for: block)
+            guard !label.isEmpty else { return [] }
+            let isHeading = if case .heading = block.kind { true } else { false }
+            return [element(
+                in: self, label: label, frame: item.blockFrame, traits: isHeading ? .header : .staticText,
+                links: ChatMarkdownSpeech.links(in: block, opensImages: opensImages, opensFiles: opensFiles))]
+        }
+    }
+
+    private func cellElements(
+        of block: ChatMarkdownBlock, in container: UIView, origin: CGPoint, totalWidth: CGFloat, rowHeights: [CGFloat]
+    ) -> [UIAccessibilityElement] {
+        guard let table = block.table, !table.columns.isEmpty else { return [] }
+        let columnWidth = totalWidth / CGFloat(table.columns.count)
+        return ChatMarkdownSpeech.rows(of: table).flatMap { $0 }.map { cell in
+            element(
+                in: container, label: cell.label,
+                frame: CGRect(
+                    x: origin.x + CGFloat(cell.column) * columnWidth,
+                    y: origin.y + rowHeights.prefix(cell.row).reduce(0, +),
+                    width: columnWidth, height: rowHeights[cell.row]),
+                traits: .staticText,
+                links: ChatMarkdownSpeech.links(
+                    in: [table.rows[cell.row][cell.column]], opensImages: opensImages, opensFiles: opensFiles))
+        }
+    }
+
+    private func element(
+        in container: UIView, label: String, frame: CGRect, traits: UIAccessibilityTraits,
+        links: [(title: String, url: URL)]
+    ) -> UIAccessibilityElement {
+        let element = UIAccessibilityElement(accessibilityContainer: container)
+        element.accessibilityLabel = label
+        element.accessibilityTraits = traits
+        element.accessibilityFrameInContainerSpace = frame
+        element.accessibilityCustomActions = links.map { link in
+            UIAccessibilityCustomAction(name: link.title) { [weak self] _ in
+                guard let linkActions = self?.linkActions else { return false }
+                _ = linkActions.handle(link.url)
+                return true
+            }
+        }
+        return element
+    }
+
+    private var opensImages: Bool { currentTypography?.canOpenImages == true }
+    private var opensFiles: Bool { currentTypography?.canOpenFiles == true }
+
+    // MARK: Copying
+
+    /// The text a long press at `point` copies: the block there, without the
+    /// list marker that is drawn beside it.
+    func copyText(at point: CGPoint) -> String? {
+        guard let index = cachedLayout?.items.firstIndex(where: { $0.blockFrame.contains(point) }) else { return nil }
+        let block = currentBlocks[index]
+        let text = if case .listItem = block.kind { String(block.content.characters) } else { block.text }
+        return text.isEmpty ? nil : text
+    }
+
+    @objc private func showCopyMenu(_ press: UILongPressGestureRecognizer) {
+        let point = press.location(in: self)
+        guard press.state == .began, copyText(at: point) != nil else { return }
+        copyMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+    }
+}
+
+extension ChatMarkdownDocumentUIView: UIEditMenuInteractionDelegate {
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        guard let text = copyText(at: configuration.sourcePoint) else { return nil }
+        return UIMenu(children: [
+            UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = text
+            }
+        ])
     }
 }
 
@@ -5337,7 +5468,8 @@ extension ChatMarkdownDocumentUIView: UIGestureRecognizerDelegate {
 private struct ChatMarkdownNativeDocumentView: UIViewRepresentable {
     let blocks: [ChatMarkdownBlock]
     let typography: ChatMarkdownNativeTypography
-    var linkActions: ChatMarkdownLinkActions? = nil
+    let linkActions: ChatMarkdownLinkActions
+    let offersCopy: Bool
 
     static func resolvedProposalWidth(_ proposal: ProposedViewSize, uiView: UIView, fallback: CGFloat) -> CGFloat? {
         if let width = proposal.width, width <= 0 {
@@ -5351,14 +5483,18 @@ private struct ChatMarkdownNativeDocumentView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ChatMarkdownDocumentUIView {
         let view = ChatMarkdownDocumentUIView()
-        view.linkActions = linkActions
-        view.apply(blocks: blocks, typography: typography)
+        update(view)
         return view
     }
 
     func updateUIView(_ uiView: ChatMarkdownDocumentUIView, context: Context) {
-        uiView.linkActions = linkActions
-        uiView.apply(blocks: blocks, typography: typography)
+        update(uiView)
+    }
+
+    private func update(_ view: ChatMarkdownDocumentUIView) {
+        view.linkActions = linkActions
+        view.offersCopy = offersCopy
+        view.apply(blocks: blocks, typography: typography)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownDocumentUIView, context: Context) -> CGSize? {

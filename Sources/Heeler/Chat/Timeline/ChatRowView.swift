@@ -58,6 +58,7 @@ struct ChatRowView: View {
             .environment(\.chatImageOpener, actions.imageOpener)
             .environment(\.chatFileOpener, actions.previewFile)
             .environment(\.chatHostLinkOpener, actions.hostLinkOpener)
+            .environment(\.chatMarkdownOffersCopy, false)
     }
 
     @ViewBuilder
@@ -372,8 +373,13 @@ final class ChatMarkdownRowContentView: UIView, UIContentView {
                     return true
                 }
             }
-            return built + ChatMarkdownSpeech.innerActions(
-                of: blocks, linkActions: linkActions)
+            built += ChatMarkdownSpeech.innerActions(of: blocks, linkActions: linkActions).map { inner in
+                UIAccessibilityCustomAction(name: inner.name) { _ in
+                    inner.perform()
+                    return true
+                }
+            }
+            return built
         }
         set {}
     }
