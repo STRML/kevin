@@ -148,7 +148,8 @@ function hasSteppedBlocked(current, previous) {
   return false;
 }
 
-function createActivityUpdater({
+/** Keeps each registered device's Live Activity at what a server's inventory shows it. */
+export function createActivityUpdater({
   directory,
   log,
   say,

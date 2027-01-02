@@ -11,6 +11,9 @@ with `heeler-pair`.
 Amended 2026-11-28 (see [Update 2026-11-28: Rex Hosts](#update-2026-11-28-rex-hosts)):
 a macOS or Linux Rex Host runs the same Helper, which follows its Rex server.
 
+Amended 2027-01-01 (see [Update 2027-01-01: an update puts back what it replaced](#update-2027-01-01-an-update-puts-back-what-it-replaced)):
+the Host itself finishes an update of the Helper, or undoes it.
+
 On Herdr TUI the Heeler plugin runs inside herdr: its hooks send Agent
 Notifications and Live Activity updates through the Push Relay while the app is
 away, and it collects Usage on the Host (ADRs 0027 and 0028). herdr-core runs
@@ -355,7 +358,9 @@ Hosts are unchanged.
   launchd holding no agent loads the new code at the next read, and a stopped unit
   offers Repair. Otherwise the old process would run beside new files, and every
   later read would call it the new version with nothing to offer. The Helper is
-  down from there until the service starts again. A removal boots the agent out
+  down from there until the service starts again. (Amended 2027-01-01: the
+  stop, the new files and the start are one exec now, which undoes itself; see
+  the update below.) A removal boots the agent out
   and deletes its property list in one exec, so that a read on another connection
   cannot load it back with no record left to clean up after it.
 - An install cut short with its link cannot clean up after itself. On hc-lab an
@@ -479,3 +484,51 @@ process in that server, else the server's own, so Usage reads the account
 folders its Agents use. The Pi and Oh My
 Pi extension goes into every folder, as on a core Host. Native Windows Rex has
 no Helper.
+
+## Update 2027-01-01: an update puts back what it replaced
+
+An update used to stop the service in one exec, put the files in place in the
+next, write the service file over SFTP and start the service in a fourth. A
+connection that dropped in between left the Host without a running Helper until
+the app came back, and a new Helper that died at start stayed in place of one
+that had worked.
+
+Everything that travels now goes to the Host first, while the old Helper runs.
+One exec then does the rest and needs no connection to finish:
+
+1. It makes `rollback/` in the Helper directory. Making that folder is also the
+   lock: a second update or first install finds it and stops, and nothing looks at
+   `app` or the staging folder before it has the lock. With an `app` to replace, it
+   then copies the service file there.
+2. It stops the service, moves `app` to `rollback/app`, moves the staging folder
+   to `app`, and puts the new service file in place by rename.
+3. It starts the service, and waits until five reads a second apart show one
+   process id, for at most twelve reads.
+4. It removes the staging folders and renames `rollback/` to an old `app`. That
+   rename is the commit, and lets go of the lock. Before it,
+   any failure stops the new Helper, puts back the old files and service file, and
+   starts the old Helper.
+
+- **A killed exec.** The transport's watchdog, a restart of the Host or a `kill`
+  can end the exec anywhere. `rollback/` then stays. While it is less than two
+  minutes old, a check reports an update that is finishing, and offers and loads
+  nothing. The exec itself ends within 30 seconds; the rest is for BSD `find`,
+  which rounds ages up to whole minutes. After that the next check, or the next
+  install, undoes the update. An undo that is cut short can run again.
+- **The install record stays as the update wrote it.** It names the files of both
+  versions, so a removal after a rollback still finds them all. Extensions are
+  not rolled back: each is a separate file that works with either version.
+- **A first install has nothing to put back.** It stops at the failed step, as
+  before, and the wait for a steady process is skipped. It takes the lock too. One
+  that was killed leaves what it had put in place, and the next check starts that.
+- **A Repair that only rewrites the service file** replaces no Helper, so it
+  keeps the separate steps.
+- **What the health wait misses.** A Helper that stays up for five seconds and
+  dies later is committed. Host detail's own check, more than ten seconds long,
+  still reports it.
+- **Cost.** An update's last step takes at least five seconds longer.
+
+`scripts/test-host-helper-scripts.py` kills the exec before and after each
+command it runs, kills the undo the same way, and drops the connection, against
+stand-ins for `systemctl` and `launchctl`. It has not run against a real systemd
+or launchd.

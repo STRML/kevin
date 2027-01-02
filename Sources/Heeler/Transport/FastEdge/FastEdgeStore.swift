@@ -119,6 +119,63 @@ final class FastEdgePeerStore: Sendable {
     }
 }
 
+/// Keeps a Host whose fast edge does not answer from costing each reconnect the
+/// edge's whole timeout: after a failure its dials go straight to SSH for a
+/// while, longer each time up to `longest`. An edge that answers, or that was
+/// paired again on another port or key, starts afresh.
+final class FastEdgeBreaker: Sendable {
+    static let shared = FastEdgeBreaker()
+    static let shortest: Duration = .seconds(30)
+    static let longest: Duration = .seconds(300)
+
+    private struct Trip {
+        let peer: FastEdgePeer
+        let cooldown: Duration
+        let until: ContinuousClock.Instant
+    }
+
+    private let trips = Mutex<[String: Trip]>([:])
+    private let now: @Sendable () -> ContinuousClock.Instant
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
+    }
+
+    /// What `dial` opened, or nil when the edge is cooling down or the dial
+    /// failed, and SSH has to serve. Throws only for cancellation.
+    func attempt<Connection: Sendable>(
+        _ peer: FastEdgePeer, for key: String, dial: () async throws -> Connection
+    ) async throws -> Connection? {
+        guard !isCoolingDown(peer, for: key) else { return nil }
+        do {
+            let opened = try await dial()
+            trips.withLock { $0[key] = nil }
+            return opened
+        } catch {
+            try Task.checkCancellation()
+            if !(error is FastEdgeRouteUnavailable) { trip(peer, for: key) }
+            return nil
+        }
+    }
+
+    private func isCoolingDown(_ peer: FastEdgePeer, for key: String) -> Bool {
+        trips.withLock { trips in
+            guard let trip = trips[key], trip.peer == peer else { return false }
+            return now() < trip.until
+        }
+    }
+
+    private func trip(_ peer: FastEdgePeer, for key: String) {
+        trips.withLock { trips in
+            let last = trips[key].flatMap { $0.peer == peer ? $0 : nil }
+            // Several Servers of a Host dial at once, and fail as one.
+            if let last, now() < last.until { return }
+            let cooldown = last.map { min($0.cooldown * 2, Self.longest) } ?? Self.shortest
+            trips[key] = Trip(peer: peer, cooldown: cooldown, until: now().advanced(by: cooldown))
+        }
+    }
+}
+
 /// Auto-pairs this device's X25519 static public key with the Mac Host Helper
 /// over an already-authenticated SSH connection (runs off the critical path).
 enum FastEdgeAutoPairer {

@@ -111,12 +111,24 @@ struct HostHelperInstallPlan: Sendable, Equatable {
         return all.filter { !$0.paths.isEmpty }
     }
 
-    var unitText: String {
-        HostHelperUnit.text(nodePath: nodePath, mainPath: layout.main)
+    var service: HostHelperScript.Service { layout.service(uid: uid) }
+
+    func staging(of bundle: HostHelperBundle) -> String { layout.file(named: bundle.stagingName) }
+
+    /// The staging folder, then those in it.
+    func stagingFolders(of bundle: HostHelperBundle) -> [String] {
+        let staging = staging(of: bundle)
+        return [staging] + bundle.folders.map { "\(staging)/\($0)" }
     }
 
-    func launchAgentPropertyList() throws -> Data {
-        try HostHelperLaunchAgent.propertyList(nodePath: nodePath, mainPath: layout.main, logPath: layout.log)
+    /// What `service.file` holds.
+    func serviceFileContents() throws -> Data {
+        switch layout.manager {
+        case .systemd:
+            Data(HostHelperUnit.text(nodePath: nodePath, mainPath: layout.main).utf8)
+        case .launchd:
+            try HostHelperLaunchAgent.propertyList(nodePath: nodePath, mainPath: layout.main, logPath: layout.log)
+        }
     }
 }
 
@@ -141,16 +153,24 @@ struct HostHelperInstaller: Sendable {
 
     /// One read, after clearing what an install that stopped partway left and
     /// loading a LaunchAgent that a restart of the Mac left out. A failure to do
-    /// either reads back as what it is, and nothing here asks twice.
+    /// either reads back as what it is, and nothing here asks twice. An update that
+    /// is finishing on the Host, as one goes on doing once its connection has
+    /// dropped, is waited out: its exec ends within 30 seconds.
     func readLoadingAgent() async throws -> HostHelperReading {
         var reading = try await read()
+        for _ in 0..<3 where reading.probe?.updateFinishing == true {
+            try await healthGap()
+            reading = try await read()
+        }
         // Read again only for what a read shows: leftovers in the Helper directory,
         // or the record. A record whose files are all still there stays.
         if reading.leftInterruptedInstall, reading.refusal == nil, let layout = reading.layout,
             let said = await tidy(
-                layout, record: reading.installRecord, quietMinutes: HostHelperScript.quietMinutesBeforeTidying),
-            !said.contains(HostHelperScript.busyLine),
-            reading.probe?.leftovers == true || said.contains(HostHelperScript.recordRemovedLine)
+                layout, record: reading.installRecord, quietMinutes: HostHelperScript.quietMinutesBeforeTidying,
+                service: layout.service(uid: reading.probe?.uid ?? "")),
+            said.contains(HostHelperScript.rolledBackLine)
+                || (!said.contains(HostHelperScript.busyLine)
+                    && (reading.probe?.leftovers == true || said.contains(HostHelperScript.recordRemovedLine)))
         {
             reading = try await read()
         }
@@ -227,6 +247,7 @@ struct HostHelperInstaller: Sendable {
         over reading: HostHelperReading, bundle: HostHelperBundle, tmuxPaths: TmuxPaths? = nil,
         rexSocket: RexSocket? = nil, progress: @Sendable (HostHelperInstallProgress) -> Void = { _ in }
     ) async throws -> HostHelperReading {
+        guard reading.probe?.updateFinishing != true else { throw HostHelperError.updateFinishing }
         let plan = try HostHelperInstallPlan(
             reading: reading, bundle: bundle, tmuxPaths: tmuxPaths, rexSocket: rexSocket)
         let layout = plan.layout
@@ -234,8 +255,17 @@ struct HostHelperInstaller: Sendable {
             throw HostHelperError.bundleUnavailable
         }
         let created = try await makeFolders(plan)
+        let stagingFolders = plan.replacesHelper ? plan.stagingFolders(of: bundle) : []
+        let staged: HostHelperProbe.StagingTree
+        do {
+            // Refused while another device's update runs, whose record stays as it is.
+            staged = plan.replacesHelper ? try await prepareStaging(stagingFolders, plan: plan) : .fresh
+        } catch {
+            await takeBack(created + stagingFolders)
+            throw error
+        }
 
-        // Written first, so a failure below leaves removal knowing about them.
+        // Written before any file, so a failure below leaves removal knowing about them.
         // Until it is, nothing else does, so a failure here takes them back.
         // A record this app cannot use is written over, none of it carried on.
         let previous = reading.recordError == nil ? reading.installRecord : nil
@@ -250,20 +280,20 @@ struct HostHelperInstaller: Sendable {
             try await write(
                 try Self.encoded(record), to: layout.record, in: layout.directory, step: String(localized: "Writing the install record"))
         } catch {
-            await takeBack(created)
+            await takeBack(created + stagingFolders)
             throw error
         }
 
         if plan.replacesHelper {
             do {
-                try await placeHelper(bundle, plan: plan, over: reading, progress: progress)
+                try await stageHelper(bundle, plan: plan, over: reading, staged: staged, progress: progress)
             } catch {
                 // Nothing outside the Helper directory is written yet, so a first
                 // install takes back all it made, its record too. A link that has
                 // gone cannot, and the next read does it instead.
                 if previous == nil, reading.integrity == .absent {
                     await takeBack(created.filter { $0.hasPrefix("\(layout.directory)/") })
-                    await tidy(layout, record: record, quietMinutes: nil)
+                    await tidy(layout, record: record, quietMinutes: nil, service: plan.service)
                 }
                 throw error
             }
@@ -288,30 +318,29 @@ struct HostHelperInstaller: Sendable {
                 extensionText, file, nil,
                 String(localized: "Placing the Pi and Oh My Pi extensions")))
         }
-        switch layout.manager {
-        case .systemd:
-            pendingWrites.append((
-                Data(plan.unitText.utf8), layout.unit, nil,
-                String(localized: "Writing the service unit")))
-            try await writeAll(pendingWrites)
-            try await startService()
-        case .launchd:
-            let list: Data
-            do {
-                list = try plan.launchAgentPropertyList()
-            } catch {
-                throw HostHelperError.stepFailed(step: String(localized: "Writing the property list"), detail: "\(error)")
-            }
+        let writesServiceFile = layout.manager == .systemd
+            ? String(localized: "Writing the service unit") : String(localized: "Writing the property list")
+        let serviceFile: Data
+        do {
+            serviceFile = try plan.serviceFileContents()
+        } catch {
+            throw HostHelperError.stepFailed(step: writesServiceFile, detail: "\(error)")
+        }
+        if layout.manager == .launchd {
             pendingWrites.append((
                 Data(), layout.log, layout.directory,
                 String(localized: "Creating the log")))
-            pendingWrites.append((
-                list, layout.launchAgent, nil,
-                String(localized: "Writing the property list")))
+        }
+        if plan.replacesHelper {
             try await writeAll(pendingWrites)
-            let alreadyStopped = plan.replacesHelper && reading.probe?.health?.isLoaded == true
-            let needsBootOut = reading.probe?.health?.isLoaded == true && !alreadyStopped
-            try await startLaunchAgent(plan, needsBootOut: needsBootOut)
+            try await promote(plan, bundle: bundle, serviceFile: serviceFile)
+        } else {
+            pendingWrites.append((serviceFile, plan.service.file, nil, writesServiceFile))
+            try await writeAll(pendingWrites)
+            switch layout.manager {
+            case .systemd: try await startService()
+            case .launchd: try await startLaunchAgent(plan, needsBootOut: reading.probe?.health?.isLoaded == true)
+            }
         }
 
         let after = try await read()
@@ -439,14 +468,16 @@ struct HostHelperInstaller: Sendable {
     /// Host could not say.
     @discardableResult
     private func tidy(
-        _ layout: HostHelperLayout, record: HostHelperInstallRecord?, quietMinutes: Int?
+        _ layout: HostHelperLayout, record: HostHelperInstallRecord?, quietMinutes: Int?,
+        service: HostHelperScript.Service
     ) async -> [String]? {
         let paths = record.map {
             HostHelperScript.RecordedPaths(
                 files: $0.files, folders: ($0.folders + [layout.directory]).sorted(by: Self.deepestFirst))
         }
         let script = HostHelperScript(
-            .tidyInterruptedInstall(directory: layout.directory, record: paths, quietMinutes: quietMinutes),
+            .tidyInterruptedInstall(
+                directory: layout.directory, record: paths, quietMinutes: quietMinutes, service: service),
             nonce: nonce())
         guard let result = try? await host.runHostHelperScript(script), result.exitStatus == 0 else { return nil }
         return try? HostHelperProbe.framedLines(stdout: result.stdout, nonce: script.nonce)
@@ -466,41 +497,40 @@ struct HostHelperInstaller: Sendable {
         let data: Data
     }
 
-    /// Fills a staging directory named by the manifest, checks every file there,
-    /// stops what is running and renames into place, so a Host never runs a
-    /// half-written or mixed Helper. What an earlier try left in that directory
-    /// is hashed on the Host and kept when it matches; a file the Helper in place
-    /// already has is copied on the Host; the rest travels in a few scripts. A
-    /// try that stops keeps its staging for the next one.
-    private func placeHelper(
+    /// Makes the staging folders, the first of which holds the rest, and says what
+    /// an earlier try left in them.
+    private func prepareStaging(
+        _ folders: [String], plan: HostHelperInstallPlan
+    ) async throws -> HostHelperProbe.StagingTree {
+        let script = HostHelperScript(
+            .prepareStaging(
+                directory: plan.layout.directory, staging: folders[0], folders: Array(folders.dropFirst()),
+                service: plan.service),
+            nonce: nonce())
+        let result = try await host.runHostHelperScript(script)
+        guard result.exitStatus == 0 else {
+            throw HostHelperError.stepFailed(
+                step: String(localized: "Preparing the upload"), detail: Self.detail(of: result))
+        }
+        let lines = (try? HostHelperProbe.framedLines(stdout: result.stdout, nonce: script.nonce)) ?? []
+        if lines.contains(HostHelperScript.busyLine) { throw HostHelperError.updateFinishing }
+        if lines.contains("hash-tool-missing") { throw HostHelperError.noHashTool }
+        return lines.contains(HostHelperScript.stagingFreshLine) ? .fresh : try await stagingTree(folders[0])
+    }
+
+    /// Fills a staging directory named by the manifest and checks every file there,
+    /// so a Host never runs a half-written or mixed Helper. What an earlier try left
+    /// in that directory is hashed on the Host and kept when it matches; a file the
+    /// Helper in place already has is copied on the Host; the rest travels in a few
+    /// scripts. A try that stops keeps its staging for the next one.
+    private func stageHelper(
         _ bundle: HostHelperBundle, plan: HostHelperInstallPlan, over reading: HostHelperReading,
-        progress: @Sendable (HostHelperInstallProgress) -> Void
+        staged: HostHelperProbe.StagingTree, progress: @Sendable (HostHelperInstallProgress) -> Void
     ) async throws {
         let layout = plan.layout
-        let staging = "\(layout.directory)/\(bundle.stagingName)"
+        let staging = plan.staging(of: bundle)
         let wanted = try Self.pending(bundle)
         let expected = Dictionary(wanted.map { ($0.path, $0.sha256) }) { first, _ in first }
-        let prepareScript = HostHelperScript(
-            .prepareStaging(
-                directory: layout.directory, staging: staging, folders: bundle.folders.map { "\(staging)/\($0)" }),
-            nonce: nonce())
-        let prepareResult = try await host.runHostHelperScript(prepareScript)
-        guard prepareResult.exitStatus == 0 else {
-            throw HostHelperError.stepFailed(
-                step: String(localized: "Preparing the upload"), detail: Self.detail(of: prepareResult))
-        }
-        let prepareLines = (try? HostHelperProbe.framedLines(stdout: prepareResult.stdout, nonce: prepareScript.nonce)) ?? []
-        if prepareLines.contains("hash-tool-missing") {
-            throw HostHelperError.noHashTool
-        }
-        let staged: HostHelperProbe.StagingTree
-        if prepareLines.contains(HostHelperScript.stagingFreshLine) {
-            staged = HostHelperProbe.StagingTree(
-                hashes: [:], foreign: [],
-                scanStatuses: Array(repeating: "0", count: HostHelperScript.stagingScanCount))
-        } else {
-            staged = try await stagingTree(staging)
-        }
         let extras = staged.hashes.keys.filter { expected[$0] == nil }.sorted()
         if !extras.isEmpty {
             try await check(
@@ -552,8 +582,45 @@ struct HostHelperInstaller: Sendable {
             _ = try? await run(.removeTree(staging))
             throw HostHelperError.verificationFailed
         }
-        try await stopRunningCopy(plan, over: reading)
-        try await check(.promote(staging: staging, app: layout.app), step: String(localized: "Putting the Host Helper in place"))
+    }
+
+    /// Replaces the running Helper in one exec, which finishes on the Host, or puts
+    /// back what it replaced, whether or not this connection is there to hear. A
+    /// process goes on running the code it loaded, and a read would call the new
+    /// files on disk its version, so the old one stops first.
+    private func promote(
+        _ plan: HostHelperInstallPlan, bundle: HostHelperBundle, serviceFile: Data
+    ) async throws {
+        let script = HostHelperScript(
+            .promote(
+                staging: plan.staging(of: bundle), app: plan.layout.app, service: plan.service,
+                serviceFile: String(decoding: serviceFile, as: UTF8.self)),
+            nonce: nonce())
+        let result = try await host.runHostHelperScript(script)
+        guard result.exitStatus != 0 else { return }
+        let lines = (try? HostHelperProbe.framedLines(stdout: result.stdout, nonce: script.nonce)) ?? []
+        let phase = lines.first { $0.hasPrefix("at ") }
+            .flatMap { HostHelperScript.PromotePhase(rawValue: String($0.dropFirst("at ".count))) }
+        var detail = Self.detail(of: result)
+        let step: String
+        switch phase {
+        case .stop:
+            step = String(localized: "Stopping the service")
+        case .swap, nil:
+            step = String(localized: "Putting the Host Helper in place")
+        case .start:
+            step = String(localized: "Starting the service")
+            if plan.layout.manager == .launchd { detail += Self.bootstrapCause(result) }
+        case .health:
+            step = String(localized: "Starting the service")
+            detail = String(localized: "The new Host Helper did not stay running.")
+        }
+        if lines.contains(HostHelperScript.rolledBackLine) {
+            detail += " " + String(localized: "Kevin put the previous Host Helper back.")
+        } else if lines.contains(HostHelperScript.rollbackFailedLine) {
+            detail += " " + String(localized: "Kevin could not start the previous Host Helper again. Check this Host again in a few minutes.")
+        }
+        throw HostHelperError.stepFailed(step: step, detail: detail.trimmingCharacters(in: .whitespaces))
     }
 
     /// The Helper's files and its manifest, each with its hash. A path that
@@ -650,20 +717,6 @@ struct HostHelperInstaller: Sendable {
         return tree
     }
 
-    /// A process goes on running the code it loaded, and the next read would call
-    /// the new files on disk its version. Stopped before they land, whatever cuts
-    /// this install short leaves a state with a way out: launchd holding no agent
-    /// loads the new code at the next read, and a stopped unit offers Repair.
-    private func stopRunningCopy(_ plan: HostHelperInstallPlan, over reading: HostHelperReading) async throws {
-        guard reading.probe?.health?.isLoaded == true else { return }
-        switch plan.layout.manager {
-        case .systemd:
-            try await systemctl(["stop", HostHelperScript.unitName], step: String(localized: "Stopping the service"))
-        case .launchd:
-            try await checkBootOut(.launchctl(["bootout", HostHelperLaunchAgent.service(uid: plan.uid)]))
-        }
-    }
-
     private func startService() async throws {
         try await systemctl(["daemon-reload"], step: String(localized: "Reloading systemd"))
         // A unit that failed for good refuses to start until this clears it.
@@ -674,8 +727,7 @@ struct HostHelperInstaller: Sendable {
 
     /// Bootstraps the LaunchAgent into `user/<uid>`. `bootout` then `bootstrap`, and
     /// never `kickstart`, which blocked for minutes in the VM when the agent could not
-    /// run (ADR 0033). Skips `bootout` when nothing was loaded or `stopRunningCopy`
-    /// already booted it out.
+    /// run (ADR 0033). Skips `bootout` when nothing was loaded.
     private func startLaunchAgent(_ plan: HostHelperInstallPlan, needsBootOut: Bool) async throws {
         let layout = plan.layout
         if needsBootOut {
@@ -684,12 +736,15 @@ struct HostHelperInstaller: Sendable {
         let result = try await run(
             .launchctl(["bootstrap", HostHelperLaunchAgent.domain(uid: plan.uid), layout.launchAgent]))
         guard result.exitStatus == 0 else {
-            var detail = Self.detail(of: result)
-            if result.exitStatus == Self.bootstrapRefused {
-                detail += String(localized: " launchd answers this for more than one cause, such as another copy already loaded.")
-            }
-            throw HostHelperError.stepFailed(step: String(localized: "Starting the service"), detail: detail)
+            throw HostHelperError.stepFailed(
+                step: String(localized: "Starting the service"),
+                detail: Self.detail(of: result) + Self.bootstrapCause(result))
         }
+    }
+
+    private static func bootstrapCause(_ result: GitExecResult) -> String {
+        guard result.exitStatus == bootstrapRefused else { return "" }
+        return String(localized: " launchd answers this for more than one cause, such as another copy already loaded.")
     }
 
     private func writeAll(

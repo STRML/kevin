@@ -11,16 +11,20 @@ how they were called, so a test can see XDG_RUNTIME_DIR arrive. Needs swiftc
 Python's standard library.
 """
 
+import functools
 import hashlib
+import itertools
 import json
 import os
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -77,6 +81,10 @@ struct Input: Decodable {
     var node: String?
     var lister: String?
     var service: String?
+    var servicePath: String?
+    var serviceFile: String?
+    var uid: String?
+    var nonce: String?
     var home: String?
     var recordFiles: [String]?
     var recordFolders: [String]?
@@ -94,7 +102,10 @@ struct Staged: Decodable {
 
 let arguments = CommandLine.arguments
 guard let input = try? JSONDecoder().decode(Input.self, from: Data(arguments[2].utf8)) else { exit(64) }
-let nonce = "0123456789abcdef"
+let nonce = input.nonce ?? "0123456789abcdef"
+let service: HostHelperScript.Service =
+    input.uid.map { .launchd(uid: $0, propertyList: input.servicePath ?? "") }
+    ?? .systemd(unit: input.servicePath ?? "")
 let step: HostHelperScript.Step
 switch input.step {
 case "probe": step = .probe
@@ -104,7 +115,8 @@ case "listExtensionFolders":
 case "makeFolders": step = .makeFolders(input.folders ?? [], privateFolder: input.privateFolder ?? "")
 case "prepareStaging":
     step = .prepareStaging(
-        directory: input.directory ?? "", staging: input.staging ?? "", folders: input.folders ?? [])
+        directory: input.directory ?? "", staging: input.staging ?? "", folders: input.folders ?? [],
+        service: service)
 case "hashTree": step = .hashTree(root: input.path ?? "", forInstall: input.forInstall ?? false)
 case "stageFiles":
     step = .stageFiles(
@@ -115,7 +127,9 @@ case "stageFiles":
                 source: $0.uploaded == true ? .uploaded : ($0.text.map { .inline(Data($0.utf8)) } ?? .installed))
         })
 case "removeStaging": step = .removeStaging(directory: input.directory ?? "")
-case "promote": step = .promote(staging: input.staging ?? "", app: input.app ?? "")
+case "promote":
+    step = .promote(
+        staging: input.staging ?? "", app: input.app ?? "", service: service, serviceFile: input.serviceFile ?? "")
 case "systemctl": step = .systemctl(input.arguments ?? [])
 case "launchctl": step = .launchctl(input.arguments ?? [])
 case "launchdHealth": step = .launchdHealth(service: input.service ?? "")
@@ -129,7 +143,7 @@ case "tidyInterruptedInstall":
     step = .tidyInterruptedInstall(
         directory: input.directory ?? "",
         record: input.recordFiles.map { HostHelperScript.RecordedPaths(files: $0, folders: input.recordFolders ?? []) },
-        quietMinutes: input.quietMinutes)
+        quietMinutes: input.quietMinutes, service: service)
 case "usageQuery":
     if let tmuxSocket = input.tmuxSocket {
         step = .tmuxUsageQuery(
@@ -178,6 +192,7 @@ case "parse-probe":
         "hashToolMissing": probe.hashToolMissing,
         "serviceNodeGone": probe.serviceNodeGone,
         "leftovers": probe.leftovers,
+        "updateFinishing": probe.updateFinishing,
     ]
     let data = try JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys])
     print(String(decoding: data, as: UTF8.self))
@@ -347,12 +362,14 @@ class HelperScriptCase(unittest.TestCase):
         return node
 
     def script(self, **step) -> str:
+        return self.script_text(str(self.binary), json.dumps(step))
+
+    @staticmethod
+    @functools.lru_cache(maxsize=64)
+    def script_text(binary: str, step: str) -> str:
         # Bytes, decoded without universal newlines, which would turn a file's
         # CR LF into LF before the shell ever saw it.
-        return subprocess.run(
-            [str(self.binary), "script", json.dumps(step)],
-            check=True, capture_output=True,
-        ).stdout.decode()
+        return subprocess.run([binary, "script", step], check=True, capture_output=True).stdout.decode()
 
     def run_script(self, shell: str = "/bin/sh", **step) -> subprocess.CompletedProcess:
         # A shell function overrides BusyBox's built-in uname; a PATH shim does not.
@@ -902,24 +919,6 @@ class InstallStepTests(HelperScriptCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["app", "notifications.json"])
 
-    def test_promote_replaces_the_app_and_keeps_its_neighbours(self) -> None:
-        self.install_tree({"main.js": "old\n"})
-        (self.helper_dir / "notifications.json").write_text("{}")
-        staging = self.helper_dir / "staging-1"
-        staging.mkdir()
-        (staging / "main.js").write_text("new\n")
-        result = self.run_script(step="promote", staging=str(staging), app=str(self.helper_dir / "app"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.helper_dir / "app/main.js").read_text(), "new\n")
-        self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["app", "notifications.json"])
-
-    def test_promote_without_a_staging_directory_fails_and_restores(self) -> None:
-        self.install_tree({"main.js": "old\n"})
-        result = self.run_script(
-            step="promote", staging=str(self.helper_dir / "staging-gone"), app=str(self.helper_dir / "app"))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.helper_dir / "app/main.js").read_text(), "old\n")
-
     def test_systemctl_carries_the_runtime_directory_and_reports_failure(self) -> None:
         result = self.run_script(step="systemctl", arguments=["enable", "kevin-host-helper.service"])
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -947,6 +946,413 @@ class InstallStepTests(HelperScriptCase):
         self.assertIn('ExecStart="/opt/no de/bin/node" "/home/100%%/app/main.js"\n', text)
         self.assertIn("Restart=always\n", text)
         self.assertIn("WantedBy=default.target\n", text)
+
+
+# A service manager that runs whatever `app/main.js` was there when it was started:
+# `refuses` does not start, `dies` has no process, `flaps` is another each time.
+RUNNER = """#!/bin/sh
+state=$FAKE_STATE
+app=$FAKE_APP
+start() {
+    if grep -q refuses "$app/main.js"; then echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
+    cp "$app/main.js" "$state/running"
+}
+pid() {
+    running=
+    [ ! -e "$state/running" ] || running=$(cat "$state/running")
+    case "$running" in
+    '' | *dies*) ;;
+    *flaps*) cat "$state/count" ;;
+    *) echo 41 ;;
+    esac
+}
+"""
+
+SYSTEMD_RUNNER = RUNNER + """
+case "$2" in
+stop)
+    [ -z "${FAKE_STOP_REFUSES:-}" ] || { echo 'Job canceled.' >&2; exit 1; }
+    [ -z "${FAKE_UNIT_STATE:-}" ] || { echo "Failed to stop $3: Unit $3 not loaded." >&2; exit 5; }
+    rm -f "$state/running" ;;
+restart) start ;;
+show)
+    case "$*" in
+    *LoadState*) printf '%s\\n' ${FAKE_UNIT_STATE:-LoadState=loaded ActiveState=active} ;;
+    *) echo "MainPID=$(pid | sed 's/^$/0/')" ;;
+    esac ;;
+esac
+"""
+
+LAUNCHD_RUNNER = RUNNER + """
+case "$1" in
+bootout)
+    [ -z "${FAKE_STOP_REFUSES:-}" ] || { echo 'Boot-out failed: 9: Bad file descriptor' >&2; exit 9; }
+    [ -e "$state/running" ] || { echo 'Boot-out failed: 3: No such process' >&2; exit 3; }
+    rm -f "$state/running" ;;
+bootstrap)
+    [ ! -e "$state/running" ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }
+    start ;;
+print)
+    [ -e "$state/running" ] || { echo 'Could not find service' >&2; exit 113; }
+    printf 'service = {\\n\\tenvironment = {\\n\\t\\tpid = 7\\n\\t}\\n'
+    found=$(pid)
+    [ -z "$found" ] || printf '\\tpid = %s\\n' "$found"
+    echo '}' ;;
+esac
+"""
+
+# Counts every command a script runs, and ends the whole exec at the one asked for,
+# as its watchdog does with `kill -KILL 0`, or holds it there until told to go on.
+COUNTED = """#!/bin/sh
+counter=$FAKE_STATE/${{FAKE_COUNTER:-count}}
+read -r count < "$counter"
+count=$((count + 1))
+echo "$count" > "$counter"
+echo "{name} $*" >> "$FAKE_LOG"
+if [ "$count" = "${{FAKE_HOLD_BEFORE:-}}" ]; then
+    : > "$FAKE_STATE/held"
+    while [ ! -e "$FAKE_STATE/go" ]; do /bin/sleep 0.01; done
+fi
+[ "$count" != "${{FAKE_DIE_BEFORE:-}}" ] || kill -KILL 0
+'{real}' "$@"
+code=$?
+[ "$count" != "${{FAKE_DIE_AFTER:-}}" ] || kill -KILL 0
+exit "$code"
+"""
+
+
+class PromoteCase:
+    """Replacing the Helper in one exec: it settles on the new one, running, or on
+    the old one, running, whatever stops it where."""
+
+    NEW_SERVICE = "new service's file\\n$HOME `id`\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.app = self.helper_dir / "app"
+        self.service = self.home / "services/it's kevin"
+        self.service.parent.mkdir()
+        self.env |= {"FAKE_STATE": str(self.state), "FAKE_APP": str(self.app)}
+        (self.root / "real").mkdir()
+        runner = self.root / "real" / self.MANAGER
+        runner.write_text(self.RUNNER)
+        runner.chmod(0o755)
+        for name in ("mv", "cp", "rm", "mkdir", "rmdir", "find"):
+            self.tool(name, COUNTED.format(name=name, real=shutil.which(name, path="/bin:/usr/bin")))
+        self.tool(self.MANAGER, COUNTED.format(name=self.MANAGER, real=runner))
+        self.tool("sleep", COUNTED.format(name="sleep", real=shutil.which("true", path="/bin:/usr/bin")))
+
+    def host(self, old: str | None = "old", new: str = "new") -> None:
+        """A Host with `old` running and `new` staged."""
+        for path in (self.helper_dir, self.state, self.service):
+            shutil.rmtree(path, True) if path.is_dir() else path.unlink(missing_ok=True)
+        self.state.mkdir()
+        (self.state / "count").write_text("0\n")
+        self.log.write_text("")
+        self.helper_dir.mkdir(parents=True)
+        (self.helper_dir / "installed.json").write_text("the merged record")
+        (self.helper_dir / "notifications.json").write_text("{}")
+        if old is not None:
+            self.install_tree({"main.js": old, "shared/a.js": old})
+            self.service.write_text("old service")
+            (self.state / "running").write_text(old)
+        self.staging = self.helper_dir / ("staging-" + "a" * 64)
+        (self.staging / "shared").mkdir(parents=True)
+        (self.staging / "main.js").write_text(new)
+        (self.staging / "shared/a.js").write_text(new)
+
+    def step(self, step: str, **fields) -> dict:
+        uid = {"uid": "501"} if self.MANAGER == "launchctl" else {}
+        return {"step": step, "servicePath": str(self.service), "directory": str(self.helper_dir), **uid, **fields}
+
+    def spawn(self, step: dict, shell: str = "/bin/sh", **env) -> subprocess.Popen:
+        (self.state / env.get("FAKE_COUNTER", "count")).write_text("0\n")
+        process = subprocess.Popen(
+            shell.split(), env=self.env | env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=True)
+        process.stdin.write(self.script(**step))
+        process.stdin.close()
+        process.stdin = None
+        return process
+
+    def promote(self, shell: str = "/bin/sh", **env) -> subprocess.CompletedProcess:
+        process = self.spawn(self.promotion(), shell, **env)
+        stdout, stderr = process.communicate(timeout=60)
+        return subprocess.CompletedProcess([], process.returncode, stdout, stderr)
+
+    def promotion(self) -> dict:
+        return self.step("promote", staging=str(self.staging), app=str(self.app), serviceFile=self.NEW_SERVICE)
+
+    def tidy(self, **env) -> str:
+        process = self.spawn(self.step("tidyInterruptedInstall", quietMinutes=5), **env)
+        return process.communicate(timeout=60)[0]
+
+    def age(self) -> None:
+        for path in (self.helper_dir, *self.helper_dir.rglob("*")):
+            os.utime(path, (1, 1), follow_symlinks=False)
+
+    def running(self) -> str | None:
+        path = self.state / "running"
+        return path.read_text() if path.exists() else None
+
+    def settled(self) -> str:
+        """Which Helper the Host has, whole and running with its own service file."""
+        version = (self.app / "main.js").read_text()
+        self.assertEqual((self.app / "shared/a.js").read_text(), version)
+        self.assertEqual(self.running(), version)
+        self.assertEqual(self.service.read_text(), "old service" if version == "old" else self.NEW_SERVICE)
+        self.assertEqual((self.helper_dir / "installed.json").read_text(), "the merged record")
+        self.assertEqual((self.helper_dir / "notifications.json").read_text(), "{}")
+        self.assertEqual(list(self.service.parent.iterdir()), [self.service])
+        return version
+
+    def names(self) -> list[str]:
+        return sorted(path.name for path in self.helper_dir.iterdir())
+
+    def test_a_new_helper_that_stays_up_replaces_the_old_under_every_shell(self) -> None:
+        for shell in shells():
+            with self.subTest(shell=shell):
+                self.host()
+                result = self.promote(shell)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(result.stdout.splitlines(), [
+                    f"{NONCE} begin", "at health", f"{NONCE} end"])
+                self.assertEqual(self.settled(), "new")
+                self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
+                self.assertEqual(stat.S_IMODE(self.service.stat().st_mode), 0o600)
+
+    def test_a_new_helper_that_does_not_stay_up_gives_way_to_the_old_under_every_shell(self) -> None:
+        for shell in shells():
+            for fate, phase in (("dies", "health"), ("flaps", "health"), ("refuses", "start")):
+                with self.subTest(shell=shell, fate=fate):
+                    self.host(new=f"new {fate}")
+                    result = self.promote(shell)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(
+                        result.stdout.splitlines()[-3:], [f"at {phase}", "rolled-back", f"{NONCE} end"])
+                    self.assertEqual(self.settled(), "old")
+                    self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
+
+    def test_a_first_install_keeps_what_it_put_in_place_and_waits_for_nothing(self) -> None:
+        self.host(old=None, new="new dies")
+        result = self.promote()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertNotIn("at health", result.stdout)
+        self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
+
+    def test_a_service_manager_that_refuses_to_stop_what_is_not_there_holds_nothing_up(self) -> None:
+        self.host(old=None)
+        self.assertEqual(self.promote(FAKE_STOP_REFUSES="1").returncode, 0)
+        self.assertEqual(self.settled(), "new")
+
+    def test_a_running_copy_that_will_not_stop_is_left_as_it_is(self) -> None:
+        self.host()
+        result = self.promote(FAKE_STOP_REFUSES="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines()[1:-1], ["at stop"])
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertEqual(self.settled(), "old")
+        self.assertNotIn("rollback", self.names())
+
+    def test_without_a_staging_folder_nothing_stops(self) -> None:
+        self.host()
+        shutil.rmtree(self.staging)
+        self.assertNotEqual(self.promote().returncode, 0)
+        self.assertEqual(self.settled(), "old")
+
+    def test_a_connection_that_drops_changes_nothing_of_how_it_ends(self) -> None:
+        ends = (("new", "new"), ("new dies", "old"), ("new refuses", "old"))
+        for shell, (new, end) in itertools.product(shells(), ends):
+            with self.subTest(shell=shell, new=new):
+                self.host(new=new)
+                # Held at its first command until the link is gone.
+                gate = self.state / "gate"
+                os.mkfifo(gate)
+                self.tool("mkdir", f"#!/bin/sh\ncat '{gate}'\n/bin/mkdir \"$@\"\n")
+                process = self.spawn(self.promotion(), shell)
+                with open(gate, "w"):
+                    process.stdout.close()
+                    process.stderr.close()
+                    os.killpg(process.pid, signal.SIGHUP)
+                process.wait(timeout=60)
+                self.assertEqual(self.settled(), end)
+                self.assertNotIn("rollback", self.names())
+
+    def points(self) -> list[int]:
+        """Each command the last exec ran, the waits for the new Helper, which change
+        nothing, counted once."""
+        commands = self.log.read_text().splitlines()
+        waits = ("sleep", "launchctl print", "systemctl --user show")
+        points = [
+            at for at, line in enumerate(commands, 1)
+            if not line.startswith(waits) or commands.index(line) == at - 1]
+        self.assertGreater(len(points), 5)
+        return points
+
+    def deaths(self) -> list[dict[str, str]]:
+        return [{f"FAKE_DIE_{when}": str(at)} for at in self.points() for when in ("BEFORE", "AFTER")]
+
+    def ends_when_killed(self, new: str) -> set[str]:
+        """What the next read leaves running, for a promotion killed at each command."""
+        self.host(new=new)
+        self.promote()
+        ends = set()
+        for death in self.deaths():
+            with self.subTest(**death):
+                self.host(new=new)
+                self.assertEqual(self.promote(**death).returncode, -signal.SIGKILL)
+                self.age()
+                self.tidy()
+                ends.add(self.settled())
+                self.assertEqual(set(self.names()) - {self.staging.name}, {"app", "installed.json", "notifications.json"})
+        return ends
+
+    def test_killed_at_any_command_the_next_read_settles_it(self) -> None:
+        self.assertEqual(self.ends_when_killed("new"), {"old", "new"})
+
+    def test_killed_at_any_command_of_a_rollback_the_next_read_settles_it(self) -> None:
+        self.assertEqual(self.ends_when_killed("new dies"), {"old"})
+
+    def test_a_first_install_killed_at_any_command_can_be_made_again(self) -> None:
+        self.host(old=None)
+        self.promote()
+        for death in self.deaths():
+            with self.subTest(**death):
+                self.host(old=None)
+                self.assertEqual(self.promote(**death).returncode, -signal.SIGKILL)
+                self.age()
+                self.tidy()
+                self.assertNotIn("rollback", self.names())
+                self.assertTrue(self.app.exists() or self.staging.exists())
+                if not self.staging.exists():
+                    shutil.copytree(self.app, self.staging)
+                self.assertEqual(self.promote().returncode, 0)
+                self.assertEqual(self.settled(), "new")
+                self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
+
+    def test_of_two_installs_at_once_one_wins_wherever_the_other_is(self) -> None:
+        for old in ("old", None):
+            self.host(old=old)
+            self.promote()
+            for at in self.points():
+                with self.subTest(old=old, held_before=at):
+                    self.host(old=old)
+                    first = self.spawn(self.promotion(), FAKE_HOLD_BEFORE=str(at))
+                    try:
+                        while not (self.state / "held").exists():
+                            self.assertIsNone(first.poll())
+                            time.sleep(0.01)
+                        second = self.spawn(dict(self.promotion(), nonce="second"), FAKE_COUNTER="second")
+                        second.communicate(timeout=60)
+                    finally:
+                        (self.state / "go").touch()
+                        first.communicate(timeout=60)
+                    self.assertEqual(sorted([first.returncode == 0, second.returncode == 0]), [False, True])
+                    self.assertEqual(self.settled(), "new")
+                    self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
+
+    def test_the_probe_tells_an_update_that_may_still_run_from_what_one_left(self) -> None:
+        self.host(new="new dies")
+        self.promote(FAKE_DIE_AFTER="9")
+        self.assertIn("rollback", self.names())
+        self.assertTrue(self.probe()["updateFinishing"])
+        held = self.names()
+        self.assertEqual(self.tidy().splitlines()[1:-1], ["busy"])
+        self.assertEqual(self.names(), held)
+        self.age()
+        left = self.probe()
+        self.assertEqual((left["updateFinishing"], left["leftovers"]), (False, True))
+        self.tidy()
+        settled = self.probe()
+        self.assertEqual((settled["updateFinishing"], settled["leftovers"]), (False, False))
+
+    def test_an_undo_killed_at_any_command_is_taken_up_by_the_next(self) -> None:
+        def interrupted() -> None:
+            self.host(new="new dies")
+            self.promote(FAKE_DIE_BEFORE=str(health))
+            self.age()
+
+        self.host(new="new dies")
+        self.promote()
+        health = next(
+            at for at, line in enumerate(self.log.read_text().splitlines(), 1) if line.startswith("sleep"))
+        interrupted()
+        self.log.write_text("")
+        self.tidy()
+        for death in self.deaths():
+            with self.subTest(**death):
+                interrupted()
+                self.tidy(**death)
+                self.age()
+                self.tidy()
+                self.assertEqual(self.settled(), "old")
+                self.assertNotIn("rollback", self.names())
+
+    def test_two_reads_that_find_the_same_remains_settle_them_once(self) -> None:
+        self.host(new="new dies")
+        self.promote(FAKE_DIE_AFTER="9")
+        self.assertIn("rollback", self.names())
+        self.age()
+        self.log.write_text("")
+        reads = [
+            self.spawn(self.step("tidyInterruptedInstall", quietMinutes=5, nonce=f"reader{index}")) for index in range(4)]
+        said = [read.communicate(timeout=60)[0] for read in reads]
+        self.assertEqual(self.settled(), "old")
+        self.assertNotIn("rollback", self.names())
+        self.assertGreaterEqual(sum("rolled-back" in text for text in said), 1)
+        self.assertEqual(self.log.read_text().count(f"{self.STARTED}"), 1, said)
+
+    def test_an_install_waits_for_one_that_may_still_run_and_takes_back_one_that_cannot(self) -> None:
+        self.host(new="new dies")
+        self.promote(FAKE_DIE_AFTER="9")
+        prepare = self.step("prepareStaging", staging=str(self.staging), folders=[])
+        held = self.names()
+        self.assertEqual(self.spawn(prepare).communicate(timeout=60)[0].splitlines(), [
+            f"{NONCE} begin", "busy", f"{NONCE} end"])
+        self.assertEqual(self.names(), held)
+        self.assertNotEqual(self.promote().returncode, 0)
+        self.assertEqual(self.names(), held)
+        self.age()
+        self.assertNotIn("busy", self.spawn(prepare).communicate(timeout=60)[0])
+        self.assertEqual(self.settled(), "old")
+
+    def test_an_old_helper_that_cannot_start_either_is_back_in_place(self) -> None:
+        self.host(old="old refuses", new="new dies")
+        result = self.promote()
+        self.assertIn("rollback-failed", result.stdout)
+        self.assertEqual((self.app / "main.js").read_text(), "old refuses")
+        self.assertEqual(self.service.read_text(), "old service")
+        self.assertNotIn("rollback", self.names())
+
+
+class SystemdPromoteTests(PromoteCase, HelperScriptCase):
+    MANAGER = "systemctl"
+    RUNNER = SYSTEMD_RUNNER
+    STARTED = "systemctl --user restart"
+
+    def test_a_unit_systemd_has_not_loaded_holds_nothing_up_unless_it_still_runs(self) -> None:
+        for shell in shells():
+            for state, end in (
+                ("LoadState=not-found ActiveState=inactive", "new"),
+                ("LoadState=bad-setting ActiveState=inactive", "new"),
+                ("LoadState=error ActiveState=failed", "new"),
+                ("LoadState=not-found ActiveState=active", "old"),
+                ("LoadState=loaded ActiveState=inactive", "old"),
+            ):
+                with self.subTest(shell=shell, state=state):
+                    self.host()
+                    result = self.promote(shell, FAKE_UNIT_STATE=state)
+                    self.assertEqual(result.returncode, 0 if end == "new" else 5)
+                    self.assertEqual(self.settled(), end)
+                    self.assertNotIn("rollback", self.names())
+
+
+class LaunchdPromoteTests(PromoteCase, HelperScriptCase):
+    MANAGER = "launchctl"
+    RUNNER = LAUNCHD_RUNNER
+    STARTED = "launchctl bootstrap"
 
 
 class MacOSTests(HelperScriptCase):

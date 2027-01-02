@@ -166,7 +166,7 @@ extension AgentUsageBackgroundRefresh {
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) -> Self {
         Self(readWithLimits: { host, claudeLimits, codexLimits, agyLimits in
-            guard host.serverKind.hasHostIntegrations, host.serverKind != .cmux else { return nil }
+            guard host.serverKind.hasHostIntegrations else { return nil }
             var host = host
             host.routes.removeAll { $0.overlayNetworkID != nil }
             guard !host.routes.isEmpty, let resolved = try? credentials.credentials(for: host) else { return nil }
@@ -175,42 +175,14 @@ extension AgentUsageBackgroundRefresh {
                 host: host, credentials: resolved,
                 hostKeyPolicy: HostKeyPolicy(knownHosts: knownHosts) { _ in false })
             do {
-                if host.serverKind == .herdrCore {
-                    let transport = try await connector.connectCore(settings: settings)
-                    let helper = transport.hostHelperHost
+                if let helper = try await helperConnection(to: host, settings: settings, connector: connector) {
                     let state = await readWithRereads(sleep: sleep) {
-                        try await AgentUsageStore.reading(
-                            overHelper: helper, session: host.sessionName,
-                            timeZone: timeZone, claudeLimits: claudeLimits,
-                            codexLimits: codexLimits, agyLimits: agyLimits
-                        ).state
-                    }
-                    try? await transport.close()
-                    return state
-                }
-                if host.serverKind == .tmux {
-                    let transport = try await connector.connectTmux(settings: settings)
-                    let helper = transport.hostHelperHost
-                    let state = await readWithRereads(sleep: sleep) {
-                        try await AgentUsageStore.reading(
-                            overHelper: helper, tmuxSocket: host.tmuxSocketName,
-                            tmuxPaths: host.storedTmuxPaths, timeZone: timeZone,
+                        try await reading(
+                            of: host, overHelper: helper.hostHelperHost, timeZone: timeZone,
                             claudeLimits: claudeLimits, codexLimits: codexLimits, agyLimits: agyLimits
                         ).state
                     }
-                    try? await transport.close()
-                    return state
-                }
-                if host.serverKind == .rex {
-                    let transport = try await connector.connectCore(settings: settings)
-                    let helper = transport.hostHelperHost
-                    let state = await readWithRereads(sleep: sleep) {
-                        try await AgentUsageStore.reading(
-                            overHelper: helper, rexSocket: host.rexSocket, timeZone: timeZone,
-                            claudeLimits: claudeLimits, codexLimits: codexLimits, agyLimits: agyLimits
-                        ).state
-                    }
-                    try? await transport.close()
+                    try? await helper.close()
                     return state
                 }
                 let transport = try await connector.connect(settings: settings)
@@ -225,6 +197,52 @@ extension AgentUsageBackgroundRefresh {
                 return AgentUsageStore.state(for: error)
             }
         }, defaults: defaults)
+    }
+
+    /// The connection each Server Kind's own transport gives its Helper, nil for
+    /// a kind whose Usage is the plugin's.
+    private static func helperConnection(
+        to host: Host, settings: SSHTransportSettings, connector: any TransportConnector
+    ) async throws -> (any HostHelperConnection)? {
+        switch host.serverKind {
+        case .herdrCore:
+            return try await connector.connectCore(settings: settings)
+        case .tmux:
+            return try await connector.connectTmux(settings: settings)
+        case .rex:
+            let transport = try await connector.connectRex(settings: settings)
+            guard let helper = transport.hostHelperConnection else {
+                await transport.close()
+                throw TransportError.hostFeatureUnavailable(feature: String(localized: "Host Helper"))
+            }
+            return helper
+        case .cmux:
+            return try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
+                .resolveHostHelperConnection()
+        case .herdrTUI, .unconfirmed:
+            return nil
+        }
+    }
+
+    private static func reading(
+        of host: Host, overHelper helper: any HostHelperHost, timeZone: String,
+        claudeLimits: Bool, codexLimits: Bool, agyLimits: Bool
+    ) async throws -> AgentUsageStore.Reading {
+        switch host.serverKind {
+        case .tmux:
+            try await AgentUsageStore.reading(
+                overHelper: helper, tmuxSocket: host.tmuxSocketName, tmuxPaths: host.storedTmuxPaths,
+                timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits, agyLimits: agyLimits)
+        case .rex:
+            try await AgentUsageStore.reading(
+                overHelper: helper, rexSocket: host.rexSocket, timeZone: timeZone,
+                claudeLimits: claudeLimits, codexLimits: codexLimits, agyLimits: agyLimits)
+        default:
+            // The Helper files a cmux Host's Usage under the unnamed core session.
+            try await AgentUsageStore.reading(
+                overHelper: helper, session: host.serverKind == .cmux ? "" : host.sessionName, timeZone: timeZone,
+                claudeLimits: claudeLimits, codexLimits: codexLimits, agyLimits: agyLimits)
+        }
     }
 
     /// One read, and a few more while its answer says another is worth waiting

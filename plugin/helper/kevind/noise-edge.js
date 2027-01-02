@@ -9,29 +9,32 @@
 //      length-prefixed Noise IK msg 2 carrying encrypted JSON:
 //      { v: 1, ok: true, script_cached: <bool> }
 //   3. If script_cached is false, client sends transport frame #0 with base64
-//      raw-deflate of CmuxHostLoop.program; server writes loop-cache atomically.
+//      raw-deflate of CmuxHostLoop.program; server checks it against script_hash
+//      and writes loop-cache atomically.
 //   4. All subsequent length-prefixed AEAD frames carry raw NDJSON bytes directly
 //      to/from the cached CmuxHostLoop Python process.
 
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
-  lstatSync,
+  fstatSync,
   mkdirSync,
   openSync,
-  closeSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { constants as zlibConstants, createDeflateRaw, deflateRawSync, inflateRawSync } from "node:zlib";
 
 import {
@@ -44,11 +47,22 @@ import {
 } from "./noise-ik.js";
 
 export const DEFAULT_FAST_EDGE_PORT = 48219;
-const HANDSHAKE_TIMEOUT_MS = 5_000;
 const REPLAY_WINDOW_MS = 5 * 60_000;
 const MAX_HANDSHAKE_BYTES = 64 * 1024;
 const MAX_SCRIPT_PAYLOAD_BYTES = 512 * 1024;
+const MAX_LOOP_PROGRAM_BYTES = 2 * 1024 * 1024;
 const MAX_INFLATED_FRAME_BYTES = 4 * 1024 * 1024;
+const MAX_QUEUED_BYTES = 256 * 1024;
+const MAX_QUEUED_CHUNKS = 256;
+const PORT_RETRY_MAX_MS = 30_000;
+const DEFAULT_LIMITS = {
+  handshakeTimeoutMs: 5_000,
+  scriptTimeoutMs: 30_000,
+  maxConnections: 128,
+  maxPreAuthConnections: 32,
+  maxReplayEntries: 4_096,
+  portRetryMs: 250,
+};
 const COMPRESS_MIN_BYTES = 512;
 const FRAME_TAG_RAW = Buffer.from([0x00]);
 const FRAME_TAG_DEFLATE = Buffer.from([0x01]);
@@ -84,16 +98,20 @@ const PYTHON_CANDIDATES = [
   "/usr/bin/python3",
 ];
 
-function atomicWriteJson(filePath, value, mode = 0o600) {
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  const fd = openSync(tmp, "wx", mode);
+function atomicWritePrivate(filePath, contents) {
+  const tmp = `${filePath}.tmp.${randomBytes(8).toString("hex")}`;
   try {
-    writeSync(fd, JSON.stringify(value, null, 2) + "\n", null, "utf8");
-  } finally {
-    closeSync(fd);
+    writeFileSync(tmp, contents, { flag: "wx", mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, filePath);
+  } catch (error) {
+    if (error?.code !== "EEXIST") rmSync(tmp, { force: true });
+    throw error;
   }
-  chmodSync(tmp, mode);
-  renameSync(tmp, filePath);
+}
+
+function atomicWriteJson(filePath, value) {
+  atomicWritePrivate(filePath, JSON.stringify(value, null, 2) + "\n");
 }
 
 export function loadOrCreateEdgeKeyPair(directory) {
@@ -181,49 +199,39 @@ function loopCacheDirectory(home = homedir(), env = process.env) {
   return join(stateRoot, "kevin", "loop-cache");
 }
 
-function cachedLoopModulePath(cacheDir, scriptHash) {
-  if (!SCRIPT_HASH_RE.test(scriptHash)) return null;
-  const filePath = join(cacheDir, `cmux_loop_${scriptHash}.py`);
+function loopProgramHash(program) {
+  return createHash("sha256").update(program).digest("hex").slice(0, 16);
+}
+
+/** When the cached program was written, or null without a whole one. */
+function cachedLoopTime(cacheDir, scriptHash) {
+  let fd;
   try {
-    const st = lstatSync(filePath);
-    if (!st.isFile() || st.isSymbolicLink()) return null;
-    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
-    return filePath;
+    fd = openSync(join(cacheDir, `cmux_loop_${scriptHash}.py`), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch {
     return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_LOOP_PROGRAM_BYTES || st.uid !== process.getuid?.()) return null;
+    return loopProgramHash(readFileSync(fd)) === scriptHash ? st.mtimeMs : null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
   }
 }
 
 function writeLoopCache(cacheDir, scriptHash, compressedBase64) {
-  if (!SCRIPT_HASH_RE.test(scriptHash)) throw new NoiseError("invalid_hash", "invalid script hash");
-  const raw = inflateRawSync(Buffer.from(compressedBase64.trim(), "base64"));
+  const program = inflateRawSync(Buffer.from(compressedBase64, "base64"), { maxOutputLength: MAX_LOOP_PROGRAM_BYTES });
+  if (loopProgramHash(program) !== scriptHash) throw new NoiseError("script_mismatch", "program does not match script_hash");
   mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-  const mod = `cmux_loop_${scriptHash}`;
-  const target = join(cacheDir, `${mod}.py`);
-  const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    writeSync(fd, raw);
-  } finally {
-    closeSync(fd);
+  const current = `cmux_loop_${scriptHash}.py`;
+  atomicWritePrivate(join(cacheDir, current), program);
+  for (const name of readdirSync(cacheDir)) {
+    if (!name.startsWith("cmux_loop_") || !name.endsWith(".py") || name === current) continue;
+    rmSync(join(cacheDir, name), { force: true });
   }
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, target);
-  // Best-effort cleanup of older cached versions.
-  try {
-    for (const name of readdirSync(cacheDir)) {
-      if (name.startsWith("cmux_loop_") && name.endsWith(".py") && name !== `${mod}.py`) {
-        try {
-          unlinkSync(join(cacheDir, name));
-        } catch {
-          // Ignore races.
-        }
-      }
-    }
-  } catch {
-    // Ignore cleanup errors.
-  }
-  return target;
 }
 
 function spawnCachedLoop({ pythonPath, cacheDir, scriptHash, client, env }) {
@@ -251,11 +259,9 @@ function findLatestCachedHash(cacheDir) {
     for (const name of readdirSync(cacheDir)) {
       const m = /^cmux_loop_([0-9a-f]{16})\.py$/.exec(name);
       if (!m) continue;
-      const p = cachedLoopModulePath(cacheDir, m[1]);
-      if (!p) continue;
-      const st = statSync(p);
-      if (st.mtimeMs > bestMtime) {
-        bestMtime = st.mtimeMs;
+      const mtime = cachedLoopTime(cacheDir, m[1]);
+      if (mtime !== null && mtime > bestMtime) {
+        bestMtime = mtime;
         best = m[1];
       }
     }
@@ -290,12 +296,16 @@ export function startFastEdgeServer({
   spawnLoop = spawnCachedLoop,
   now = Date.now,
   log = () => {},
+  limits: limitOverrides = {},
 } = {}) {
+  const limits = { ...DEFAULT_LIMITS, ...limitOverrides };
   const keyPair = loadOrCreateEdgeKeyPair(directory);
   const clients = createClientRegistry(directory);
   const cacheDir = loopCacheDirectory(home, env);
   const seenEphemerals = new Map();
-  let closed = false;
+  const stopping = new AbortController();
+  const connections = new Set();
+  let preAuthCount = 0;
   let boundPort = null;
   const useStandby = spawnLoop === spawnCachedLoop;
   let standby = null; // { scriptHash, child }
@@ -323,26 +333,26 @@ export function startFastEdgeServer({
   }
 
   function warmStandby(targetHash) {
-    if (!useStandby || closed || !SCRIPT_HASH_RE.test(targetHash)) return;
+    if (!useStandby || stopping.signal.aborted) return;
     if (standby !== null && standby.scriptHash === targetHash && standby.child.exitCode === null && !standby.child.killed) {
       return;
     }
     const py = findPython();
-    if (!py || cachedLoopModulePath(cacheDir, targetHash) === null) return;
+    if (!py || cachedLoopTime(cacheDir, targetHash) === null) return;
     dropStandby();
     const proc = spawnStandbyLoop({ pythonPath: py, cacheDir, scriptHash: targetHash, env });
     const entry = { scriptHash: targetHash, child: proc };
     standby = entry;
-    proc.on("exit", () => {
+    const forget = () => {
       if (standby === entry) standby = null;
-    });
-    proc.on("error", () => {
-      if (standby === entry) standby = null;
-    });
+    };
+    proc.on("exit", forget);
+    proc.on("error", forget);
+    proc.stdin?.on("error", forget);
   }
 
   function scheduleStandbyRefill(targetHash) {
-    if (!useStandby || closed) return;
+    if (!useStandby || stopping.signal.aborted) return;
     if (standbyTimer !== null) clearTimeout(standbyTimer);
     standbyTimer = setTimeout(() => {
       standbyTimer = null;
@@ -373,20 +383,26 @@ export function startFastEdgeServer({
     }
     const key = ephemeralPub.toString("hex");
     if (seenEphemerals.has(key)) return false;
-    seenEphemerals.set(key, current + REPLAY_WINDOW_MS);
-    if (seenEphemerals.size > 1024) {
-      for (const [k, exp] of seenEphemerals) {
-        if (exp <= current) seenEphemerals.delete(k);
+    if (seenEphemerals.size >= limits.maxReplayEntries) {
+      for (const [k, expiry] of seenEphemerals) {
+        if (expiry < current) seenEphemerals.delete(k);
       }
+      if (seenEphemerals.size >= limits.maxReplayEntries) return false;
     }
+    // The timestamp check above refuses this handshake from then on.
+    seenEphemerals.set(key, timestampMs + REPLAY_WINDOW_MS);
     return true;
   }
 
   function handleConnection(socket) {
+    if (preAuthCount >= limits.maxPreAuthConnections) {
+      socket.destroy();
+      return;
+    }
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 10_000);
 
-    const decoder = createLengthFrameDecoder();
+    let decoder = createLengthFrameDecoder(MAX_HANDSHAKE_BYTES);
     const responder = new NoiseIKResponder({ localStatic: keyPair });
     let stage = "handshake"; // handshake | need_script | streaming
     let txCipher = null;
@@ -394,259 +410,223 @@ export function startFastEdgeServer({
     let child = null;
     let clientName = null;
     let scriptHash = null;
-    let pythonPath = null;
     let compressEnabled = false;
-    let compressStreamEnabled = false;
     let streamDeflater = null;
-    const streamQueue = [];
-    let streamDraining = false;
-    let endSocketAfterStream = false;
+    let deflated = [];
+    let outbound = [];
+    let outboundBytes = 0;
+    let encoding = false;
+    let endWhenSent = false;
+    let deadline = armDeadline(limits.handshakeTimeoutMs);
+    let holdsPreAuthSlot = true;
+    preAuthCount += 1;
+    connections.add(drop);
 
-    const handshakeTimer = setTimeout(() => {
-      if (stage !== "streaming") socket.destroy();
-    }, HANDSHAKE_TIMEOUT_MS);
-    handshakeTimer.unref?.();
+    function armDeadline(ms) {
+      return setTimeout(() => socket.destroy(), ms).unref();
+    }
 
-    function cleanup() {
-      clearTimeout(handshakeTimer);
-      streamQueue.length = 0;
-      if (streamDeflater !== null) {
-        try {
-          streamDeflater.destroy();
-        } catch {
-          // Ignore.
-        }
-        streamDeflater = null;
-      }
-      if (child !== null) {
-        const proc = child;
-        child = null;
-        try {
-          proc.stdin?.end();
-        } catch {
-          // Ignore.
-        }
-        try {
-          proc.kill("SIGTERM");
-        } catch {
-          // Ignore.
-        }
+    function releasePreAuthSlot() {
+      if (holdsPreAuthSlot) preAuthCount -= 1;
+      holdsPreAuthSlot = false;
+    }
+
+    function drop() {
+      clearTimeout(deadline);
+      releasePreAuthSlot();
+      connections.delete(drop);
+      outbound = [];
+      streamDeflater?.destroy();
+      socket.destroy();
+      if (child === null) return;
+      const proc = child;
+      child = null;
+      proc.stdin?.end();
+      // Unread output would keep the process's pipe, and its exit, open.
+      proc.stdout?.destroy();
+      proc.kill("SIGTERM");
+    }
+
+    /** What goes wrong with one connection ends that connection. */
+    function guarded(body) {
+      try {
+        body();
+      } catch (error) {
+        if (stage !== "handshake") log(`fast-edge connection dropped: ${error?.code ?? error}`);
+        socket.destroy();
       }
     }
 
-    function drainStreamQueue() {
-      if (streamDraining) return;
-      if (socket.destroyed || txCipher === null || streamDeflater === null) {
-        streamQueue.length = 0;
+    function encode(data, done) {
+      if (streamDeflater === null) {
+        done(encodeTransportPayload(data, compressEnabled));
         return;
       }
-      const next = streamQueue.shift();
-      if (next === undefined) {
-        if (endSocketAfterStream && !socket.destroyed) socket.end();
-        return;
-      }
-      streamDraining = true;
-      const chunks = [];
-      const onData = (c) => chunks.push(c);
-      const onError = () => {
-        streamDraining = false;
-        socket.destroy();
-      };
-      streamDeflater.on("data", onData);
-      streamDeflater.once("error", onError);
-      streamDeflater.write(next);
-      streamDeflater.flush(zlibConstants.Z_SYNC_FLUSH, () => {
-        if (streamDeflater !== null) {
-          streamDeflater.off("data", onData);
-          streamDeflater.off("error", onError);
-        }
-        streamDraining = false;
-        if (socket.destroyed || txCipher === null) return;
-        try {
-          const payload = Buffer.concat([FRAME_TAG_STREAM_DEFLATE, ...chunks]);
-          const ct = txCipher.encrypt(payload);
-          socket.write(encodeFrame(ct));
-        } catch {
-          socket.destroy();
-          return;
-        }
-        drainStreamQueue();
+      streamDeflater.write(data, () => {
+        const payload = Buffer.concat([FRAME_TAG_STREAM_DEFLATE, ...deflated]);
+        deflated = [];
+        done(payload);
       });
     }
 
-    function sendEncrypted(plaintext) {
-      if (socket.destroyed || txCipher === null) return;
-      if (compressStreamEnabled && streamDeflater !== null) {
-        streamQueue.push(Buffer.isBuffer(plaintext) ? plaintext : Buffer.from(plaintext));
-        drainStreamQueue();
+    // One frame at a time, and only while the socket takes more: the rest waits
+    // here up to the limits, and past them in the loop's own pipe.
+    function pump() {
+      if (encoding || socket.destroyed || socket.writableNeedDrain) return;
+      if (outbound.length === 0) {
+        if (endWhenSent) socket.end();
+        else child?.stdout?.resume();
         return;
       }
-      try {
-        const framed = encodeTransportPayload(plaintext, compressEnabled);
-        const ct = txCipher.encrypt(framed);
-        socket.write(encodeFrame(ct));
-      } catch {
-        socket.destroy();
-      }
+      guarded(() => {
+        const data = Buffer.concat(outbound);
+        outbound = [];
+        outboundBytes = 0;
+        encoding = true;
+        encode(data, (payload) => {
+          encoding = false;
+          if (socket.destroyed) return;
+          guarded(() => socket.write(encodeFrame(txCipher.encrypt(payload))));
+          pump();
+        });
+      });
     }
 
-    function endEncrypted() {
-      if (compressStreamEnabled && (streamDraining || streamQueue.length > 0)) {
-        endSocketAfterStream = true;
-        return;
-      }
-      if (!socket.destroyed) socket.end();
+    function send(data) {
+      if (socket.destroyed) return;
+      outbound.push(data);
+      outboundBytes += data.length;
+      if (outboundBytes >= MAX_QUEUED_BYTES || outbound.length >= MAX_QUEUED_CHUNKS) child?.stdout?.pause();
+      pump();
+    }
+
+    function endAfterSending() {
+      endWhenSent = true;
+      pump();
     }
 
     function launchLoop() {
+      clearTimeout(deadline);
+      stage = "streaming";
+      const pythonPath = findPython();
       if (pythonPath === null) {
-        sendEncrypted(Buffer.from('{"t":"unavailable","reason":"python_missing"}\n', "utf8"));
-        endEncrypted();
+        send(Buffer.from('{"t":"unavailable","reason":"python_missing"}\n', "utf8"));
+        endAfterSending();
         return;
       }
-      child = claimOrSpawnLoop({ pythonPath, scriptHash, client: clientName });
-      child.stdout.on("data", (chunk) => {
-        sendEncrypted(chunk);
+      const proc = claimOrSpawnLoop({ pythonPath, scriptHash, client: clientName });
+      child = proc;
+      proc.on("error", (error) => {
+        log(`fast-edge loop failed: ${error?.message ?? error}`);
+        socket.destroy();
       });
-      child.on("close", () => {
+      // A spawn that ran out of descriptors has no pipes; its error follows.
+      if (!proc.stdin || !proc.stdout) return;
+      proc.stdout.on("data", send);
+      proc.stdin.on("drain", () => socket.resume());
+      // The loop stopped reading. What it already wrote still reaches the client.
+      proc.stdin.on("error", () => {
+        socket.resume();
+        proc.kill("SIGTERM");
+      });
+      proc.on("close", () => {
         child = null;
-        endEncrypted();
+        endAfterSending();
       });
-      child.on("error", () => {
-        child = null;
-        if (!socket.destroyed) socket.destroy();
-      });
+    }
+
+    function receiveHandshake(frame) {
+      const msg1 = responder.readMessage1(frame, { isAuthorized: (pub) => clients.isAuthorized(pub) });
+      const req = JSON.parse(msg1.payload.toString("utf8"));
+      if (
+        req?.v !== 1 ||
+        typeof req.client !== "string" ||
+        !CLIENT_NAME_RE.test(req.client) ||
+        typeof req.script_hash !== "string" ||
+        !SCRIPT_HASH_RE.test(req.script_hash) ||
+        !checkAndRecordReplay(msg1.ephemeralPub, req.ts)
+      ) {
+        throw new NoiseError("bad_request", "handshake refused");
+      }
+      clientName = req.client;
+      scriptHash = req.script_hash;
+      compressEnabled = req.compress === true;
+      const compressStream = compressEnabled && req.compress_stream === true;
+      if (compressStream) {
+        streamDeflater = createDeflateRaw({ level: 1, flush: zlibConstants.Z_SYNC_FLUSH });
+        streamDeflater.on("data", (chunk) => deflated.push(chunk));
+        streamDeflater.on("error", () => socket.destroy());
+      }
+      const scriptCached = cachedLoopTime(cacheDir, scriptHash) !== null;
+      const ack = { v: 1, ok: true, script_cached: scriptCached, compress: compressEnabled, compress_stream: compressStream };
+      const msg2 = responder.writeMessage2(Buffer.from(JSON.stringify(ack), "utf8"));
+      txCipher = msg2.txCipher;
+      rxCipher = msg2.rxCipher;
+      decoder = createLengthFrameDecoder();
+      releasePreAuthSlot();
+      socket.write(encodeFrame(msg2.message));
+      if (scriptCached) {
+        launchLoop();
+        return;
+      }
+      stage = "need_script";
+      clearTimeout(deadline);
+      deadline = armDeadline(limits.scriptTimeoutMs);
+    }
+
+    function receive(frame) {
+      if (stage === "handshake") {
+        receiveHandshake(frame);
+        return;
+      }
+      const plain = decodeTransportPayload(rxCipher.decrypt(frame), compressEnabled);
+      if (stage === "need_script") {
+        if (plain.length > MAX_SCRIPT_PAYLOAD_BYTES) throw new NoiseError("bad_frame", "program too large");
+        writeLoopCache(cacheDir, scriptHash, plain.toString("utf8"));
+        launchLoop();
+        return;
+      }
+      if (child?.stdin?.writable && !child.stdin.write(plain)) socket.pause();
     }
 
     socket.on("data", (chunk) => {
-      let frames;
-      try {
-        frames = decoder.push(chunk);
-      } catch {
-        socket.destroy();
-        return;
-      }
-      for (const frame of frames) {
-        if (stage === "handshake") {
-          if (frame.length > MAX_HANDSHAKE_BYTES) {
-            socket.destroy();
-            return;
-          }
-          let msg1;
-          try {
-            msg1 = responder.readMessage1(frame, { isAuthorized: (pub) => clients.isAuthorized(pub) });
-          } catch {
-            socket.destroy();
-            return;
-          }
-          let req;
-          try {
-            req = JSON.parse(msg1.payload.toString("utf8"));
-          } catch {
-            socket.destroy();
-            return;
-          }
-          if (
-            req?.v !== 1 ||
-            typeof req.client !== "string" ||
-            !CLIENT_NAME_RE.test(req.client) ||
-            typeof req.script_hash !== "string" ||
-            !SCRIPT_HASH_RE.test(req.script_hash) ||
-            !checkAndRecordReplay(msg1.ephemeralPub, req.ts)
-          ) {
-            socket.destroy();
-            return;
-          }
-          clientName = req.client;
-          scriptHash = req.script_hash;
-          compressEnabled = req.compress === true;
-          compressStreamEnabled = compressEnabled && req.compress_stream === true;
-          if (compressStreamEnabled) {
-            streamDeflater = createDeflateRaw({ level: 1 });
-          }
-          pythonPath = findPython();
-          const hasCachedScript = cachedLoopModulePath(cacheDir, scriptHash) !== null;
-
-          let msg2;
-          try {
-            const ack = Buffer.from(
-              JSON.stringify({
-                v: 1,
-                ok: true,
-                script_cached: hasCachedScript,
-                compress: compressEnabled,
-                compress_stream: compressStreamEnabled,
-              }),
-              "utf8",
-            );
-            msg2 = responder.writeMessage2(ack);
-          } catch {
-            socket.destroy();
-            return;
-          }
-          txCipher = msg2.txCipher;
-          rxCipher = msg2.rxCipher;
-          clearTimeout(handshakeTimer);
-          socket.write(encodeFrame(msg2.message));
-
-          if (hasCachedScript) {
-            stage = "streaming";
-            launchLoop();
-          } else {
-            stage = "need_script";
-          }
-          continue;
+      guarded(() => {
+        for (const frame of decoder.push(chunk)) {
+          if (socket.destroyed) return;
+          receive(frame);
         }
-
-        let plain;
-        try {
-          plain = decodeTransportPayload(rxCipher.decrypt(frame), compressEnabled);
-        } catch {
-          socket.destroy();
-          return;
-        }
-
-        if (stage === "need_script") {
-          if (plain.length > MAX_SCRIPT_PAYLOAD_BYTES) {
-            socket.destroy();
-            return;
-          }
-          try {
-            writeLoopCache(cacheDir, scriptHash, plain.toString("utf8"));
-          } catch {
-            socket.destroy();
-            return;
-          }
-          stage = "streaming";
-          launchLoop();
-          continue;
-        }
-
-        if (stage === "streaming" && child !== null && !child.stdin.destroyed) {
-          child.stdin.write(plain);
-        }
-      }
+      });
     });
-
-    socket.on("close", cleanup);
-    socket.on("error", cleanup);
+    socket.on("drain", pump);
+    socket.on("error", drop);
+    socket.on("close", drop);
   }
 
   const server = createServer(handleConnection);
-  const ready = (async () => {
-    try {
-      const addr = await listenTcp(server, port, host);
-      boundPort = typeof addr === "object" && addr ? addr.port : port;
-    } catch (error) {
-      if (error?.code === "EADDRINUSE" && port !== 0) {
-        const addr = await listenTcp(server, 0, host);
-        boundPort = typeof addr === "object" && addr ? addr.port : null;
-      } else {
-        log(`fast-edge listen skipped: ${error?.message ?? error}`);
-        return { port: null, publicKey: keyPair.publicKey.toString("base64") };
+  server.maxConnections = limits.maxConnections;
+
+  // Paired phones remember this port, so another is never taken in its place:
+  // the last Helper may still be stopping, and until it lets go SSH carries on.
+  async function bindPort() {
+    for (let wait = limits.portRetryMs; !stopping.signal.aborted; wait = Math.min(wait * 2, PORT_RETRY_MAX_MS)) {
+      try {
+        return (await listenTcp(server, port, host)).port;
+      } catch (error) {
+        if (error?.code !== "EADDRINUSE") {
+          log(`fast-edge listen skipped: ${error?.message ?? error}`);
+          return null;
+        }
+        if (wait === limits.portRetryMs) log(`fast-edge port ${port} is in use; waiting for it`);
+        await delay(wait, undefined, { ref: false, signal: stopping.signal }).catch(() => {});
       }
     }
-    if (!closed && boundPort !== null) {
+    return null;
+  }
+
+  const ready = (async () => {
+    boundPort = await bindPort();
+    if (boundPort !== null && !stopping.signal.aborted) {
+      server.on("error", (error) => log(`fast-edge listener error: ${error?.message ?? error}`));
       try {
         atomicWriteJson(join(directory, "fast-edge.json"), {
           v: 1,
@@ -664,15 +644,10 @@ export function startFastEdgeServer({
   })();
 
   function close() {
-    if (closed) return;
-    closed = true;
+    stopping.abort();
     dropStandby();
-    try {
-      server.closeAllConnections?.();
-      server.close();
-    } catch {
-      // Ignore close errors.
-    }
+    for (const drop of connections) drop();
+    server.close();
   }
 
   return {

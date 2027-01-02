@@ -151,6 +151,7 @@ export async function watchCmuxNext({
   appConnect = null,
   book,
   notifier,
+  listener,
   summaries,
   statuses,
   seeder,
@@ -377,6 +378,7 @@ export async function watchCmuxNext({
       }
 
       report(notifier, book, records, isFirst);
+      listener?.updated({ boot: book.boot, inventory: records });
       const items = statusItems(notifier, records);
       statuses.refresh(book.boot, items);
       summaries.refresh(book.boot, items.filter(({ pane }) => pane.kind !== null));
@@ -398,5 +400,6 @@ export async function watchCmuxNext({
     summaries.clear();
     statuses.clear();
     notifier.noteEnded(CMUX_SESSION);
+    listener?.ended();
   }
 }

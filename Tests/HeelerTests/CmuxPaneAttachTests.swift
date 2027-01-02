@@ -1736,6 +1736,57 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
+    /// The Host loop nudges a pane and cmux takes the size, drops it, and takes
+    /// it again. Every one of those grids used to give this view its asks back.
+    @Test(.timeLimit(.minutes(1))) func aServerThatKeepsFlappingIsAskedABoundedNumberOfTimes() async throws {
+        let pane = UUID().uuidString
+        var asks = 0
+        var clock = ContinuousClock.now
+        let attach = CmuxPaneAttach(
+            surfaceID: pane, sizeSettle: .milliseconds(1), now: { clock },
+            write: { if case .viewport(81, 39, _) = $0 { asks += 1 } }, release: {})
+        attach.autoResyncDelay = .milliseconds(1)
+        attach.autoResyncCooldown = .zero
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { asks >= 1 }
+
+        var sequence = 0
+        func flap(_ rounds: Int) async throws -> Int {
+            let before = asks
+            for _ in 0..<rounds {
+                for rows in [39, 33] {
+                    sequence += 1
+                    attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: rows), sequence: sequence)
+                }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            return asks - before
+        }
+        #expect(try await flap(120) <= 24)
+        #expect(try await flap(30) == 0, "the budget is spent for good")
+
+        attach.forceResyncSize(reason: "tap")
+        #expect(try await flap(10) > 0, "a tap starts over")
+        _ = try await flap(120)
+        #expect(try await flap(10) == 0)
+
+        sequence += 1
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39), sequence: sequence)
+        clock += .milliseconds(29_900)
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33), sequence: sequence)
+        clock += .milliseconds(200)
+        #expect(try await flap(10) == 0, "the size was lost before it had held for 30 seconds")
+
+        sequence += 1
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39), sequence: sequence)
+        clock += .seconds(30)
+        sequence += 1
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33), sequence: sequence)
+        let held = asks
+        try await settles { asks > held }
+        await session.end()
+    }
+
     @Test(.timeLimit(.minutes(1))) func backgroundViewportConvergenceErrorDoesNotKillLiveSession() async throws {
         let host = Recorder()
         var retryCalls = 0

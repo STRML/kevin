@@ -2677,6 +2677,70 @@ class ReplacedExecTests(unittest.TestCase):
                         poll_mismatched(result, screen, columns, rows, stalled_for=5.0)
                         self.assertEqual((attachment.size, attachment.mismatch_nudges), ((80, 33), 1))
 
+    def flap(self, loop, attachment, state, clock, rounds):
+        """cmux shows the size for a moment and falls back, over and over. What it took to hold it:
+        nudges and policy changes."""
+        pressed = 0
+        policies = len(self.fake.called("terminal.size_policy.set"))
+        for _ in range(rounds):
+            for columns, stalled_for in ((80, 0.0), (60, 5.0)):
+                clock[0] += 1.0
+                attachment.size_changed_at = clock[0] - stalled_for
+                loop.promote_mobile_size_policy(
+                    ONE, attachment, state, {"active_screen": "alternate", "columns": columns, "rows": 33}, clock[0])
+                if attachment.nudge_target is not None:
+                    pressed += 1
+                    attachment.size, attachment.nudge_target = attachment.nudge_target, None
+        return pressed + len(self.fake.called("terminal.size_policy.set")) - policies
+
+    def test_a_pane_that_keeps_flapping_is_left_alone_until_its_size_is_asked_for_again(self):
+        for held in (True, False):
+            with self.subTest(priority_held=held):
+                loop = self.start()
+                identifier = loop.attach({"surface_id": ONE})["attachment"]
+                attachment = loop.attached[ONE]
+                take = {"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": True}
+                loop.viewport(take)
+                target = "mobile:" + attachment.participant
+                state = {"size_state": {
+                    "participants": [{"id": target, "priority_key": target}],
+                    "policy": {"mode": "priority", "priority": [target]} if held else {"mode": "smallest"},
+                }}
+                clock = [1000.0]
+                budget = 16
+                self.assertEqual(self.flap(loop, attachment, state, clock, 200), budget)
+                attachment.policy_set = True
+                attachment.last_grid_size = (60, 33)
+                self.assertTrue(loop.viewport(dict(take, take=False))["clamped"], "the app is told to stop asking")
+
+                loop.promote_mobile_size_policy(ONE, attachment, state, {"columns": 80, "rows": 33}, clock[0])
+                clock[0] += 30.0
+                self.assertEqual(self.flap(loop, attachment, state, clock, 200), budget)
+
+                loop.viewport(take)
+                self.assertGreater(self.flap(loop, attachment, state, clock, 1), 0)
+
+    def test_a_size_that_falls_just_short_of_holding_gives_back_no_recoveries(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        attachment = loop.attached[ONE]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": True})
+        target = "mobile:" + attachment.participant
+        here, gone = [{"id": target, "priority_key": target}], []
+
+        def poll(at, columns, participants):
+            state = {"size_state": {"participants": participants, "policy": {"mode": "smallest"}}}
+            loop.promote_mobile_size_policy(ONE, attachment, state, {"columns": columns, "rows": 33}, at)
+
+        before = len(self.fake.called("terminal.size_policy.set"))
+        for cycle in range(40):
+            began = 1000.0 + cycle * 31.0
+            poll(began, 80, here)
+            poll(began + 29.75, 80, here)
+            poll(began + 29.9, 60, gone)
+            poll(began + 30.02, 60, here)
+        self.assertEqual(len(self.fake.called("terminal.size_policy.set")) - before, 16)
+
     def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()
         self.fake.active_screen = "alternate"

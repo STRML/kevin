@@ -573,3 +573,26 @@ export function cmuxDecisionSignature(pane, turns) {
     turns.seen,
   ]);
 }
+
+function fallbackStatusFor(pane) {
+  if (pane.kind === "agy") {
+    if (pane.programState === "working" && pane.entry?.hookEvent !== "Stop") return "working";
+    return statusOfEntry(pane.entry);
+  }
+  if (pane.kind === "omp" || pane.kind === null) {
+    if (pane.programState === "working") return "working";
+    if (isDialog(pane.programState)) return "blocked";
+    if (pane.programState === "error" || pane.programState === "failed") return "error";
+    if (pane.programState === "idle" || pane.programState === "done") return "idle";
+  }
+  const programAt = pane.programAt ?? 0;
+  const entryAt = pane.entry?.updatedAt ?? 0;
+  const stopAt = pane.stopAt ?? 0;
+  if (pane.programState === "working" && programAt >= Math.max(entryAt, stopAt)) return "working";
+  if ((pane.programState === "idle" || pane.programState === "done") && programAt >= entryAt) return "idle";
+  return statusOfEntry(pane.entry);
+}
+
+/** A pane's status as the app's Agents list shows it: its turns', else what its records last said. */
+export const statusShownFor = (pane, turns) =>
+  turns.agentStatus === "unknown" ? fallbackStatusFor(pane) : turns.agentStatus;

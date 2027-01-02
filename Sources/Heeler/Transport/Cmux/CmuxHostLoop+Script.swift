@@ -73,6 +73,10 @@ DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
 # Past this much unread output no further command is taken, so replies are never dropped.
 OUTPUT_LIMIT = 512 * 1024
+# How often the loop may press one size on cmux, by nudging it or by setting the pane's policy
+# again, before the pane has held that size for CONVERGED_FOR seconds.
+RECOVERY_BUDGET = 16
+CONVERGED_FOR = 30.0
 # The most one command scrolls. A unit moves a pane's own view three rows, the Mac's view with
 # it, or sends a program that reads the mouse three wheel events.
 SCROLL_LIMIT = 10
@@ -2545,7 +2549,7 @@ class Attachment:
         self.nudge_target = None
         self.nudge_restore_at = None
         self.nudge_deadline = 0.0
-        self.mismatch_nudges = 0
+        self.refill_recoveries()
         # Polled faster until then, and a changed screen held back until `emit_at` is sent then.
         self.boost_until = 0.0
         self.emitted_at = -math.inf
@@ -2566,8 +2570,29 @@ class Attachment:
         if self.paused:
             self.paused = False
             self.size_changed_at = now
-            self.mismatch_nudges = 0
+            self.refill_recoveries()
             self.renew_at = 0.0
+
+    def refill_recoveries(self):
+        """For a size newly asked for. cmux moving to that size and off it again is no such
+        thing: a pane that keeps flapping runs out, and stays as cmux has it."""
+        self.mismatch_nudges = 0
+        self.recoveries = 0
+        self.converged_at = None
+
+    def lose_convergence(self, now):
+        """cmux shows another size. Only a size that held for long enough until now gives back
+        what was spent on it."""
+        if self.converged_at is not None and now - self.converged_at >= CONVERGED_FOR:
+            self.recoveries = 0
+        self.converged_at = None
+
+    def spend_recovery(self):
+        """Whether this size may be pressed on cmux once more."""
+        if self.recoveries >= RECOVERY_BUDGET:
+            return False
+        self.recoveries += 1
+        return True
 
 
 def participant_of(client, identifier):
@@ -3489,7 +3514,7 @@ class Loop:
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0
-            attachment.mismatch_nudges = 0
+            attachment.refill_recoveries()
             self.event(
                 "viewport", surface_id=attachment.surface, attachment=attachment.identifier, active=False,
                 reason="taken_over")
@@ -3610,7 +3635,10 @@ class Loop:
         if got_cols == want_cols and got_rows == want_rows:
             if attachment.nudge_target is None:
                 attachment.mismatch_nudges = 0
+                if attachment.converged_at is None:
+                    attachment.converged_at = now
             return
+        attachment.lose_convergence(now)
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
         # Keep polling briskly and re-asserting briefly so the resized grid lands
@@ -3670,7 +3698,7 @@ class Loop:
             self.stopping = True
             return
         self.yield_if_claimed(attachment)
-        if not attachment.asserting:
+        if not attachment.asserting or not attachment.spend_recovery():
             return
         if not self.reapply_mobile_size_policy(attachment):
             return
@@ -3699,7 +3727,8 @@ class Loop:
         if (attachment.nudge_target is not None
                 or attachment.mismatch_nudges >= max_nudges
                 or now - attachment.size_changed_at < stall_threshold
-                or (rows <= 10 if is_omp else columns <= 20)):
+                or (rows <= 10 if is_omp else columns <= 20)
+                or not attachment.spend_recovery()):
             return
         attachment.mismatch_nudges += 1
         attachment.nudge_target = (columns, rows)
@@ -4308,7 +4337,10 @@ class Loop:
         return True
 
     def viewport_diagnostics(self, attachment):
-        nudges_exhausted = attachment.mismatch_nudges >= self.max_mismatch_nudges(attachment.surface)
+        nudges_exhausted = (
+            attachment.mismatch_nudges >= self.max_mismatch_nudges(attachment.surface)
+            or attachment.recoveries >= RECOVERY_BUDGET
+        )
         clamped = (
             attachment.size is not None
             and attachment.last_grid_size is not None
@@ -4358,7 +4390,7 @@ class Loop:
                 # counts/priority non-destructively so the holder keeps the pane.
                 attachment.forced = True
                 attachment.poll_at = 0.0
-                attachment.mismatch_nudges = 0
+                attachment.refill_recoveries()
                 attachment.renew_at = 0.0
                 self.reapply_mobile_size_policy(attachment, propagate_disconnect=True)
                 attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
@@ -4376,7 +4408,7 @@ class Loop:
         attachment.nudge_target = None
         attachment.nudge_restore_at = None
         attachment.nudge_deadline = 0.0
-        attachment.mismatch_nudges = 0
+        attachment.refill_recoveries()
         attachment.alt_borrow_until = 0.0
         # Apply the exact target size directly instead of eagerly nudging columns by -1.
         # Differential alternate-screen TUIs (such as agy) wrap and leave stale status
@@ -4408,7 +4440,7 @@ class Loop:
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0
-            attachment.mismatch_nudges = 0
+            attachment.refill_recoveries()
             if command.get("pause", True) is not False:
                 attachment.paused = True
                 attachment.boost_until = 0.0

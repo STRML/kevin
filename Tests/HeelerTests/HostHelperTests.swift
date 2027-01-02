@@ -593,7 +593,21 @@ struct HostHelperServiceTests {
         _ = try await installer.install(over: older, bundle: bundle)
         let current = try await installer.read().notificationStanding(for: .cmux)
         #expect(current.canRegister)
-        #expect(!current.drivesLiveActivity)
+        #expect(current.drivesLiveActivity)
+        #expect(current.requirement == nil)
+    }
+
+    @Test func aCmuxHostBelowTheFirstHelperWithItsLiveActivityStillGetsNotifications() async throws {
+        _ = try await installer.install(
+            over: try await installer.read(), bundle: HostHelperFixture.bundle(version: "0.5.45"))
+        let reading = try await installer.read()
+        let cmux = reading.notificationStanding(for: .cmux)
+        #expect(cmux.canRegister)
+        #expect(!cmux.drivesLiveActivity)
+        #expect(
+            cmux.requirement
+                == "Host Helper: 0.5.45. Live Activity needs a newer Host Helper. See this Host's page in Hosts.")
+        #expect(reading.notificationStanding(for: .tmux).drivesLiveActivity)
     }
 
     /// An Update from `0.0.1`, ready to run.
@@ -618,26 +632,18 @@ struct HostHelperServiceTests {
         #expect(await host.folders.filter { !$0.key.contains("/staging-") } == before.1)
     }
 
-    /// The stopped service is a state the status shows and Repair can leave,
-    /// where a running one on replaced files would read as healthy.
-    @Test func anUpdateCutOffAfterTheNewFilesAreInPlaceReadsAsStoppedWithRepair() async throws {
+    @Test func anUpdateCutOffBeforeTheSwitchLeavesTheOldHelperRunning() async throws {
         let older = try await olderHelper()
-        await host.configure { $0.failUploadsNamed = HostHelperScript.unitName }
+        let running = await host.runningCode
+        await host.configure { $0.failUploadsNamed = HostHelperScript.extensionFileName }
+
         await #expect(throws: HostHelperError.self) {
             _ = try await installer.install(over: older, bundle: bundle)
         }
-        await host.configure { $0.failUploadsNamed = nil }
 
-        let reading = try await installer.check()
-
-        guard case .serviceFailed = reading.status else {
-            Issue.record("\(reading.status)")
-            return
-        }
-        #expect(reading.installAction == .repair)
-        #expect(await host.runningCode == nil)
-        _ = try await installer.install(over: reading, bundle: bundle)
-        #expect(await host.runningCode == bundle.manifestData)
+        #expect(await host.runningCode == running)
+        #expect(await host.activeState == "active")
+        #expect(try await installer.check().installAction == .update)
     }
 
     @Test func anUpdateStopsTheRunningCopyOnlyOnceItsFilesAreChecked() async throws {
@@ -646,26 +652,158 @@ struct HostHelperServiceTests {
         _ = try await installer.install(over: older, bundle: bundle)
 
         let journal = await host.journal
-        let hashed = try #require(journal.firstIndex(of: "hashTree"))
+        let hashed = try #require(journal.lastIndex(of: "hashTree"))
         let stopped = try #require(journal.firstIndex(of: "systemctl stop \(HostHelperScript.unitName)"))
-        let promoted = try #require(journal.firstIndex(of: "promote"))
         #expect(hashed < stopped)
-        #expect(stopped < promoted)
     }
 
     @Test func aCopyThatWillNotStopKeepsItsFilesAndAnswersTheUpdate() async throws {
         let older = try await olderHelper()
         let manifestPath = "\(ScriptedHelperHost.helperDirectory)/app/manifest.json"
-        let manifest = await host.files[manifestPath]
+        let before = await (host.files[manifestPath], host.files[ScriptedHelperHost.unit], host.runningCode)
         await host.configure { $0.systemctlFailure = "Access denied" }
 
         await #expect(throws: HostHelperError.stepFailed(step: "Stopping the service", detail: "Access denied")) {
             _ = try await installer.install(over: older, bundle: bundle)
         }
 
-        #expect(await host.files[manifestPath] == manifest)
-        #expect(await !host.journal.contains("promote"))
+        #expect(await host.files[manifestPath] == before.0)
+        #expect(await host.files[ScriptedHelperHost.unit] == before.1)
+        #expect(await host.runningCode == before.2)
         #expect(await host.filePaths().contains("\(HostHelperFixture.staging(bundle))/main.js"))
+    }
+
+    // MARK: Putting the previous Helper back
+
+    @Test func anUpdateThatDoesNotStayUpPutsBackTheHelperAndItsUnitButKeepsTheRecord() async throws {
+        let older = try await olderHelper()
+        let before = await (host.files[ScriptedHelperHost.unit], host.runningCode)
+        await host.seedFolder("\(ScriptedHelperHost.home)/.omp/profiles/work")
+        await host.configure {
+            $0.node = .found(path: "/usr/bin/node")
+            $0.newHelperDies = true
+        }
+        let reading = try await installer.read()
+
+        await #expect(throws: HostHelperError.stepFailed(
+            step: "Starting the service",
+            detail: "The new Host Helper did not stay running. Kevin put the previous Host Helper back.")
+        ) {
+            _ = try await installer.install(over: reading, bundle: bundle)
+        }
+
+        #expect(await host.files[ScriptedHelperHost.unit] == before.0)
+        #expect(await host.runningCode == before.1)
+        let after = try await installer.check()
+        #expect(after.integrity == older.integrity)
+        #expect(after.installAction == .update)
+        // The extension it placed for the new profile is there, so removal has to know.
+        let placed = "\(ScriptedHelperHost.home)/.omp/profiles/work/agent/extensions/kevin-session.js"
+        #expect(after.installRecord?.files.contains(placed) == true)
+        try await installer.remove(over: after)
+        #expect(await host.filePaths().isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func aLinkThatDropsAfterTheSwitchLeavesTheHostToFinishIt(newHelperDies: Bool) async throws {
+        let older = try await olderHelper()
+        let running = await host.runningCode
+        await host.configure {
+            $0.promoteInterruption = .linkDrops
+            $0.newHelperDies = newHelperDies
+        }
+
+        await #expect(throws: TransportError.self) {
+            _ = try await installer.install(over: older, bundle: bundle)
+        }
+        await host.restoreLink()
+        await host.configure { $0.clearLog() }
+        let after = try await installer.check()
+
+        #expect(await host.runningCode == (newHelperDies ? running : bundle.manifestData))
+        #expect(after.installAction == (newHelperDies ? .update : nil))
+        #expect(!after.leftInterruptedInstall)
+        #expect(await !host.journal.contains { $0.hasPrefix("tidy") || $0.hasPrefix("systemctl") })
+    }
+
+    @Test func aReadDuringTheSwitchTouchesNothingAndOffersNothing() async throws {
+        let older = try await olderHelper()
+        let seen = OSAllocatedUnfairLock<HostHelperReading?>(initialState: nil)
+        let other = HostHelperInstaller(host: host, healthGap: {})
+        await host.configure { host in
+            host.duringPromote = {
+                let reading = try? await other.readLoadingAgent()
+                seen.withLock { $0 = reading }
+            }
+        }
+
+        _ = try await installer.install(over: older, bundle: bundle)
+
+        let during = try #require(seen.withLock { $0 })
+        #expect(!during.leftInterruptedInstall)
+        #expect(during.installAction == nil)
+        #expect(during.refusal == .updateFinishing)
+        #expect(await !host.journal.contains { $0.hasPrefix("tidy") })
+        #expect(await host.runningCode == bundle.manifestData)
+        await #expect(throws: HostHelperError.updateFinishing) { try await other.remove(over: during) }
+    }
+
+    /// One install knows of the update from its read, the other only from the Host.
+    @Test func anInstallDuringAnotherDevicesUpdateLeavesItsRecordAlone() async throws {
+        let older = try await olderHelper()
+        let recordPath = "\(ScriptedHelperHost.helperDirectory)/installed.json"
+        await host.configure {
+            $0.seedFolder("\(ScriptedHelperHost.helperDirectory)/rollback")
+            $0.seedFile(recordPath, Data("the other device's".utf8))
+            $0.clearLog()
+        }
+        let before = await (host.filePaths(), host.folders)
+
+        await #expect(throws: HostHelperError.updateFinishing) {
+            _ = try await installer.install(over: older, bundle: bundle)
+        }
+        let during = try await installer.read()
+        await #expect(throws: HostHelperError.updateFinishing) {
+            _ = try await installer.install(over: during, bundle: bundle)
+        }
+
+        #expect(await host.files[recordPath]?.contents == Data("the other device's".utf8))
+        #expect(await host.writes.isEmpty)
+        #expect(await host.filePaths() == before.0)
+        #expect(await host.folders == before.1)
+    }
+
+    @Test func aReadWaitsForAnUpdateToFinish() async throws {
+        _ = try await install()
+        await host.seedFolder("\(ScriptedHelperHost.helperDirectory)/rollback")
+        let host = host
+        let waiting = HostHelperInstaller(
+            host: host, healthGap: { await host.removeFolder("\(ScriptedHelperHost.helperDirectory)/rollback") })
+
+        let reading = try await waiting.readLoadingAgent()
+
+        #expect(reading.status == .installed(version: HostHelperCompatibility.bundled, updateAvailable: false))
+        #expect(await !host.journal.contains { $0.hasPrefix("tidy") })
+    }
+
+    @Test func anUpdateKilledAfterTheSwitchIsTakenBackByTheNextRead() async throws {
+        let older = try await olderHelper()
+        let before = await (host.files[ScriptedHelperHost.unit], host.runningCode)
+        await host.configure { $0.promoteInterruption = .killedAfterSwap }
+        await #expect(throws: TransportError.self) {
+            _ = try await installer.install(over: older, bundle: bundle)
+        }
+        await host.restoreLink()
+        await host.configure { $0.rollbackIsRecent = false }
+
+        let after = try await installer.check()
+
+        #expect(after.integrity == older.integrity)
+        #expect(after.installAction == .update)
+        #expect(await host.files[ScriptedHelperHost.unit] == before.0)
+        #expect(await host.runningCode == before.1)
+        #expect(await host.folders["\(ScriptedHelperHost.helperDirectory)/rollback"] == nil)
+        #expect(try await installer.install(over: after, bundle: bundle).installAction == nil)
     }
 
     @Test func aRunningServiceWhoseNodeHasGoneOffersARepairThatRestartsIt() async throws {
@@ -691,7 +829,7 @@ struct HostHelperServiceTests {
         await host.configure { $0.systemctlFailure = "Failed to connect to bus: No medium found" }
         await #expect(
             throws: HostHelperError.stepFailed(
-                step: "Reloading systemd", detail: "Failed to connect to bus: No medium found")
+                step: "Starting the service", detail: "Failed to connect to bus: No medium found")
         ) {
             _ = try await install()
         }
@@ -1189,7 +1327,7 @@ struct HostHelperExtensionTests {
     private static let sideFile = "/home/me/.omp/profiles/side/agent/extensions/kevin-session.js"
 
     private func withProfiles() async {
-        await host.seedFolder("/home/me/.omp/profiles/work")
+        await host.seedFolder("\(ScriptedHelperHost.home)/.omp/profiles/work")
         await host.seedFolder("/home/me/.omp/profiles/side")
     }
 
@@ -1227,7 +1365,7 @@ struct HostHelperExtensionTests {
     }
 
     @Test func theRecordListsEachFileAndEveryFolderTheInstallCreated() async throws {
-        await host.seedFolder("/home/me/.omp/profiles/work")
+        await host.seedFolder("\(ScriptedHelperHost.home)/.omp/profiles/work")
         await host.seedFolder("/home/me/.pi/agent")
         try await install()
         let record = try await record()
@@ -1294,7 +1432,7 @@ struct HostHelperExtensionTests {
     @Test func aProfileAddedAfterTheInstallIsOfferedARepairThatOnlyAddsIt() async throws {
         try await install()
         #expect(try await installer.read().installAction == nil)
-        await host.seedFolder("/home/me/.omp/profiles/work")
+        await host.seedFolder("\(ScriptedHelperHost.home)/.omp/profiles/work")
         await host.configure { $0.clearLog() }
 
         let reading = try await installer.read()
@@ -1735,7 +1873,8 @@ struct HostHelperRefusalTests {
         let directory = ScriptedHelperHost.helperDirectory
         let steps: [HostHelperScript.Step] = [
             .probe, .removeTree(directory, keeping: ["tmux"]),
-            .tidyInterruptedInstall(directory: directory, record: nil, quietMinutes: nil),
+            .tidyInterruptedInstall(
+                directory: directory, record: nil, quietMinutes: nil, service: .systemd(unit: ScriptedHelperHost.unit)),
         ]
         for step in steps {
             let text = HostHelperScript(step, nonce: "n").text

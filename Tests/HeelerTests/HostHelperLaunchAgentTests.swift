@@ -234,20 +234,65 @@ struct HostHelperMacOSTests {
         return (host, installer, try await installer.read())
     }
 
-    /// Past the promote the files are new, so what still ran the old code must
-    /// have stopped: one look at launchd then loads the new code.
-    @Test func anUpdateCutOffAfterTheNewFilesAreInPlaceNeverLeavesTheOldCodeRunning() async throws {
+    @Test func anUpdateCutOffBeforeTheSwitchLeavesTheOldHelperRunning() async throws {
         let (host, installer, older) = try await olderHelper()
-        await host.configure { $0.failUploadsNamed = HostHelperLaunchAgent.fileName }
+        let running = await host.runningCode
+        await host.configure { $0.failUploadsNamed = HostHelperLaunchAgent.logFileName }
         await #expect(throws: HostHelperError.self) {
             _ = try await installer.install(over: older, bundle: bundle)
         }
-        await host.configure { $0.failUploadsNamed = nil }
 
-        let reading = try await installer.check()
+        #expect(try await installer.check().installAction == .update)
+        #expect(await host.runningCode == running)
+        #expect(await host.agentLoaded)
+    }
 
-        #expect(reading.status == current)
+    @Test func anUpdateThatDoesNotStayUpPutsBackTheHelperAndItsPropertyList() async throws {
+        let (host, installer, older) = try await olderHelper()
+        let before = await (host.files[agent], host.runningCode)
+        await host.configure {
+            $0.node = .found(path: "/usr/local/bin/node")
+            $0.newHelperDies = true
+        }
+
+        await #expect(throws: HostHelperError.stepFailed(
+            step: "Starting the service",
+            detail: "The new Host Helper did not stay running. Kevin put the previous Host Helper back.")
+        ) {
+            _ = try await installer.install(over: try await installer.read(), bundle: bundle)
+        }
+
+        #expect(await host.files[agent] == before.0)
+        #expect(await host.runningCode == before.1)
+        #expect(try await installer.check().integrity == older.integrity)
+    }
+
+    /// The moment launchd holds no agent is the Host's own, and a read then must
+    /// not load one.
+    @Test func aReadDuringTheSwitchLoadsNothing() async throws {
+        let (host, installer, older) = try await olderHelper()
+        let other = self.installer(host)
+        await host.configure { $0.duringPromote = { _ = try? await other.readLoadingAgent() } }
+
+        _ = try await installer.install(over: older, bundle: bundle)
+
+        #expect(await host.journal.filter { $0.hasPrefix("launchctl bootstrap") }.count == 1)
         #expect(await host.runningCode == bundle.manifestData)
+    }
+
+    @Test func anUpdateKilledAfterTheSwitchIsTakenBackByTheNextRead() async throws {
+        let (host, installer, older) = try await olderHelper()
+        let before = await (host.files[agent], host.runningCode)
+        await host.configure { $0.promoteInterruption = .killedAfterSwap }
+        await #expect(throws: TransportError.self) {
+            _ = try await installer.install(over: older, bundle: bundle)
+        }
+        await host.restoreLink()
+        await host.configure { $0.rollbackIsRecent = false }
+
+        #expect(try await installer.check().integrity == older.integrity)
+        #expect(await host.files[agent] == before.0)
+        #expect(await host.runningCode == before.1)
     }
 
     @Test func anUpdateStopsTheRunningCopyOnlyOnceItsFilesAreChecked() async throws {
@@ -256,16 +301,14 @@ struct HostHelperMacOSTests {
         _ = try await installer.install(over: older, bundle: bundle)
 
         let journal = await host.journal
-        let hashed = try #require(journal.firstIndex(of: "hashTree"))
+        let hashed = try #require(journal.lastIndex(of: "hashTree"))
         let stopped = try #require(journal.firstIndex(of: "launchctl bootout \(service)"))
-        let promoted = try #require(journal.firstIndex(of: "promote"))
         #expect(hashed < stopped)
-        #expect(stopped < promoted)
     }
 
     @Test func aCopyThatWillNotStopKeepsItsFilesAndAnswersTheUpdate() async throws {
         let (host, installer, older) = try await olderHelper()
-        let manifest = await host.files["\(directory)/app/manifest.json"]
+        let before = await (host.files["\(directory)/app/manifest.json"], host.runningCode)
         await host.configure { $0.bootoutRefusal = (1, "Boot-out failed: 1: Operation not permitted") }
 
         await #expect(throws: HostHelperError.stepFailed(
@@ -274,8 +317,8 @@ struct HostHelperMacOSTests {
             _ = try await installer.install(over: older, bundle: bundle)
         }
 
-        #expect(await host.files["\(directory)/app/manifest.json"] == manifest)
-        #expect(await !host.journal.contains("promote"))
+        #expect(await host.files["\(directory)/app/manifest.json"] == before.0)
+        #expect(await host.runningCode == before.1)
         #expect(await host.filePaths().contains("\(HostHelperFixture.staging(bundle, directory: directory))/main.js"))
     }
 

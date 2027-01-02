@@ -120,8 +120,17 @@ final class CmuxPaneAttach {
     private var lastAutoResyncAt: ContinuousClock.Instant?
     var autoResyncDelay: Duration = .milliseconds(4500)
     var autoResyncCooldown: Duration = .seconds(15)
+    /// Asks since the Host's grid last moved, which space them out.
     private var convergenceRetries = 0
     private static let maxConvergenceRetries = 8
+    /// Asks this view has made on its own for the size it wants. The Host's grid
+    /// reaching that size and leaving it again gives none back: this view asking
+    /// and the Host loop nudging would otherwise answer each other for good. A
+    /// size the user asks for starts over, and so does one that held for `convergedFor`.
+    private var automaticAsks = 0
+    private static let maxAutomaticAsks = 24
+    private var convergedAt: ContinuousClock.Instant?
+    private static let convergedFor: Duration = .seconds(30)
     private var openingOutcome: TerminalSizeTake?
     private var deferredOpeningFit = false
     /// Whether the Host may hold a size of this view's: from the moment one is
@@ -545,7 +554,7 @@ final class CmuxPaneAttach {
         size = grid
         let previousRetries = convergenceRetries
         if changed {
-            convergenceRetries = 0
+            refillAutomaticAsks()
             cancelAutoResync()
             wheel.rebase()
             prediction?.reset()
@@ -568,9 +577,35 @@ final class CmuxPaneAttach {
         }
         let needsResync = serverMismatch
             && !(report.server.map { hasAutoResynced(for: grid, server: $0) } ?? false)
-        if (changed || (needsResync && settling == nil)), holdsSize {
+        if holdsSize, changed || (needsResync && settling == nil && spendAutomaticAsk()) {
             settle(after: sizeSettle, fatalOnError: changed)
         }
+    }
+
+    private func refillAutomaticAsks() {
+        convergenceRetries = 0
+        automaticAsks = 0
+        convergedAt = nil
+    }
+
+    /// The Host's grid is another size. Only one that held for `convergedFor`
+    /// until now gives back what was spent on it.
+    private func loseConvergence() {
+        if let convergedAt, now() - convergedAt >= Self.convergedFor { automaticAsks = 0 }
+        convergedAt = nil
+    }
+
+    private func spendAutomaticAsk() -> Bool {
+        guard automaticAsks < Self.maxAutomaticAsks else { return false }
+        automaticAsks += 1
+        return true
+    }
+
+    /// Asks again for a size the Host's grid does not show yet, later each time.
+    private func retryConvergence() {
+        guard settling == nil, convergenceRetries < Self.maxConvergenceRetries, spendAutomaticAsk() else { return }
+        convergenceRetries += 1
+        settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
     }
 
     private func settle(after delay: Duration, fatalOnError: Bool) {
@@ -623,6 +658,7 @@ final class CmuxPaneAttach {
             if let last = self.lastAutoResyncAt, self.now() - last < self.autoResyncCooldown {
                 return
             }
+            guard self.spendAutomaticAsk() else { return }
             self.recordAutoResync(columns: target.columns, server: currentServer)
             self.lastAutoResyncAt = self.now()
             self.forceResyncSize(reason: "auto")
@@ -637,8 +673,10 @@ final class CmuxPaneAttach {
         settling?.cancel()
         settling = nil
         cancelAutoResync()
-        convergenceRetries = 0
-        if reason != "auto" {
+        if reason == "auto" {
+            convergenceRetries = 0
+        } else {
+            refillAutomaticAsks()
             autoResyncAttempts.removeAll()
         }
         AppLog.event(.info, .cmux, "cmux pane force-resync", fields: [
@@ -676,12 +714,10 @@ final class CmuxPaneAttach {
                 // stop convergence retries instead of spamming full-grid replays while typing.
                 convergenceRetries = Self.maxConvergenceRetries
             case .accepted:
-                if holdsSize, let server = report.server, server != size, settling == nil,
-                   !hasAutoResynced(for: size, server: server),
-                   convergenceRetries < Self.maxConvergenceRetries
+                if holdsSize, let server = report.server, server != size,
+                   !hasAutoResynced(for: size, server: server)
                 {
-                    convergenceRetries += 1
-                    settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
+                    retryConvergence()
                     scheduleAutoResyncIfNeeded(for: size)
                 }
             }
@@ -761,7 +797,7 @@ final class CmuxPaneAttach {
         guard let size, Self.isUsableSize(size), !(onItsOwn && holdsSize) else { return }
         settling?.cancel()
         settling = nil
-        convergenceRetries = 0
+        refillAutomaticAsks()
         holdsSize = true
         report.owner = report.client
         reports.continuation.yield(report)
@@ -771,12 +807,8 @@ final class CmuxPaneAttach {
         accepted = outcome != .refused
         if outcome == .clamped {
             convergenceRetries = Self.maxConvergenceRetries
-        } else if outcome == .accepted, settling == nil,
-           convergenceRetries < Self.maxConvergenceRetries,
-           (report.server == nil || report.server != size)
-        {
-            convergenceRetries += 1
-            settle(after: sizeSettle * (3 * convergenceRetries), fatalOnError: false)
+        } else if outcome == .accepted, report.server != size {
+            retryConvergence()
         }
     }
 
@@ -792,7 +824,6 @@ final class CmuxPaneAttach {
         settling = nil
         cancelAutoResync()
         autoResyncAttempts.removeAll()
-        convergenceRetries = 0
         holdsSize = false
         asked = nil
         report.owner = "other"
@@ -859,6 +890,7 @@ final class CmuxPaneAttach {
         if holdsSize, let size {
             if dimensions == size {
                 convergenceRetries = 0
+                if convergedAt == nil { convergedAt = now() }
                 autoResyncAttempts.removeAll()
                 cancelAutoResync()
                 if asked == size {
@@ -866,13 +898,9 @@ final class CmuxPaneAttach {
                     settling = nil
                 }
             } else {
+                loseConvergence()
                 if serverChanged { convergenceRetries = 0 }
-                if (isNewer || before == nil), asked == size, settling == nil,
-                   convergenceRetries < Self.maxConvergenceRetries
-                {
-                    convergenceRetries += 1
-                    settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
-                }
+                if isNewer || before == nil, asked == size { retryConvergence() }
                 if asked == size {
                     scheduleAutoResyncIfNeeded(for: size)
                 }

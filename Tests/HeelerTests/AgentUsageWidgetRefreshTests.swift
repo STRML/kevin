@@ -382,6 +382,36 @@ struct AgentUsageWidgetRefreshTests {
         #expect(await scripted.log == ["close"])
     }
 
+    /// The Helper files a cmux Host's Usage under the unnamed core session, and
+    /// the whole transport goes when the read is done.
+    @Test func aCmuxHostsBackgroundReadAsksItsHelperAndClosesTheTransport() async throws {
+        let helper = ScriptedHelperHost()
+        await helper.installApp()
+        await helper.seedUsage(try AgentUsageFixture.reportData(refreshing: false), session: "default")
+        let scripted = ScriptedCoreHost(helper: helper, channel: .refused)
+        let connector = KindConnector(cmuxHelper: scripted)
+        var cmux = Self.host("cmux Mac")
+        cmux.serverKind = .cmux
+        cmux.sessionName = "work"
+
+        #expect(await Self.backgroundRead(connector).read(cmux, true) == .available(try AgentUsageFixture.report()))
+        #expect(connector.dials.withLock { $0 } == ["cmux"])
+        #expect(await scripted.log == ["close"])
+    }
+
+    /// Rex's own transport, which the foreground reads over too.
+    @Test func aRexHostsBackgroundReadDialsRexAndClosesIt() async throws {
+        let rex = ScriptedRexHost(control: [.server(FakeRexServer())])
+        let connector = KindConnector(rex: rex)
+        var host = Self.host("Rex Mac")
+        host.serverKind = .rex
+        host.rexSocket = RexSocket(path: RexChatRig.socket)
+
+        #expect(await Self.backgroundRead(connector).read(host, true) == .unsupportedPlatform)
+        #expect(connector.dials.withLock { $0 } == ["rex"])
+        #expect(await rex.log.last == "close")
+    }
+
     @Test func aCoreHostWithoutTheHelperSaysSoInTheBackgroundToo() async {
         let connector = Self.coreConnector(ScriptedCoreHost(channel: .refused))
         var core = Self.host("Core Mac")
@@ -712,4 +742,49 @@ private final class RecordingConnector: TransportConnector {
         connects.withLock { $0 += 1 }
         return transport
     }
+}
+
+/// Serves cmux and Rex Hosts, each only through its own dial.
+private final class KindConnector: TransportConnector {
+    let dials = Mutex<[String]>([])
+    private let cmuxHelper: ScriptedCoreHost?
+    private let rex: ScriptedRexHost?
+
+    init(cmuxHelper: ScriptedCoreHost? = nil, rex: ScriptedRexHost? = nil) {
+        self.cmuxHelper = cmuxHelper
+        self.rex = rex
+    }
+
+    func connect(settings: SSHTransportSettings) async throws -> any Transport {
+        throw TransportError.hostFeatureUnavailable(feature: "Herdr TUI Hosts")
+    }
+
+    func connectCmux(settings: SSHTransportSettings, viewports: CmuxViewportLedger) async throws -> any CmuxTransport {
+        dials.withLock { $0.append("cmux") }
+        guard let cmuxHelper else { throw TransportError.hostFeatureUnavailable(feature: "cmux Hosts") }
+        return HelperOnlyCmuxTransport(connection: cmuxHelper.transport())
+    }
+
+    func connectRex(
+        settings: SSHTransportSettings, resuming previous: RexControlLink?
+    ) async throws -> any RexTransport {
+        dials.withLock { $0.append("rex") }
+        guard let rex else { throw TransportError.hostFeatureUnavailable(feature: "Rex Hosts") }
+        return try await RexSSHTransport.connect(
+            over: rex, socket: settings.rexSocket, resuming: previous, options: .testing)
+    }
+}
+
+private struct HelperOnlyCmuxTransport: CmuxTransport, HostHelperConnection {
+    let connection: any HostHelperConnection
+    let routeID: UUID? = nil
+    let isConnected = true
+    var hostServices: any HostServices { connection.hostServices }
+    var hostHelperHost: any HostHelperHost { connection.hostHelperHost }
+
+    func status() async throws -> CmuxStatus { throw CmuxFailure.notConnected }
+    func events() async throws -> AsyncThrowingStream<CmuxEvent, any Error> { throw CmuxFailure.notConnected }
+    func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply { throw CmuxFailure.notConnected }
+    func close() async throws { try await connection.close() }
+    func abandon() async { try? await connection.close() }
 }

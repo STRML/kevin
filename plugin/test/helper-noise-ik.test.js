@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -173,8 +174,8 @@ suite("Noise IK crypto and fast-edge server", () => {
       assert.equal(descriptor.port, port);
       assert.equal(descriptor.public_key, server.publicKeyBase64);
 
-      const scriptHash = "0123456789abcdef";
       const fakeProgram = 'def main(argv):\n    return 0\n';
+      const scriptHash = createHash("sha256").update(fakeProgram).digest("hex").slice(0, 16);
       const compressedB64 = deflateRawSync(Buffer.from(fakeProgram, "utf8")).toString("base64");
 
       // 1. Rogue client is silently rejected.

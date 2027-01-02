@@ -16,6 +16,13 @@ actor ScriptedHelperHost: HostHelperHost {
 
     struct Failure: Error, Equatable {}
 
+    enum PromoteInterruption: Sendable {
+        /// The link goes and the Host carries on.
+        case linkDrops
+        /// The exec is killed with the new files in place and nothing started.
+        case killedAfterSwap
+    }
+
     static let home = "/home/me"
     static let helperDirectory = "/home/me/.local/share/kevin/host-helper"
     static let unit = "/home/me/.config/systemd/user/kevin-host-helper.service"
@@ -41,6 +48,15 @@ actor ScriptedHelperHost: HostHelperHost {
     /// Runs once, right after a `bootout` that stopped the agent, as another
     /// connection reading the Helper at that moment would.
     var afterBootout: (@Sendable () async -> Void)?
+    /// The Helper a `promote` starts dies each time it runs. The one it replaced
+    /// does not.
+    var newHelperDies = false
+    /// Runs once, between a `promote`'s new files going in place and their start.
+    var duringPromote: (@Sendable () async -> Void)?
+    /// What becomes of the connection, or the exec itself, in the next `promote`.
+    var promoteInterruption: PromoteInterruption?
+    /// The rollback folder on this Host may be a running `promote`'s.
+    var rollbackIsRecent = true
     /// The manifest of the Helper the service last started, which stays as it was
     /// until something starts it again. Nil while the service is stopped.
     private(set) var runningCode: Data?
@@ -320,7 +336,11 @@ actor ScriptedHelperHost: HostHelperHost {
                 lines.append("created \(folder)")
             }
             if status == 0 { folders[privateFolder] = 0o700 }
-        case .prepareStaging(let directory, let staging, let subfolders):
+        case .prepareStaging(let directory, let staging, let subfolders, let service):
+            guard recover(in: directory, service: service) else {
+                lines = [HostHelperScript.busyLine]
+                break
+            }
             for path in Array(files.keys) + Array(folders.keys) where path.hasPrefix("\(directory)/app.old-") {
                 files[path] = nil
                 folders[path] = nil
@@ -348,16 +368,19 @@ actor ScriptedHelperHost: HostHelperHost {
                 files[path] = nil
                 folders[path] = nil
             }
-        case .promote(let staging, let app):
-            removeTree(app)
-            move(staging, to: app)
-            let parent = (staging as NSString).deletingLastPathComponent
-            for path in Array(files.keys) + Array(folders.keys)
-                where path.hasPrefix("\(parent)/\(HostHelperScript.stagingPrefix)")
-            {
-                files[path] = nil
-                folders[path] = nil
+        case .promote(let staging, let app, let service, let serviceFile):
+            let interruption = promoteInterruption
+            promoteInterruption = nil
+            let answer = await promote(
+                staging, to: app, service: service, serviceFile: serviceFile,
+                isKilled: interruption == .killedAfterSwap)
+            if interruption != nil {
+                linkDown = true
+                throw Self.droppedLink
             }
+            lines = answer.lines
+            status = answer.status
+            stderr = answer.stderr
         case .systemctl(let arguments):
             if let failure = systemctlFailure, arguments.first != "reset-failed" {
                 status = 1
@@ -397,8 +420,12 @@ actor ScriptedHelperHost: HostHelperHost {
             for path in paths where isEmpty(path) { folders[path] = nil }
         case .removeTree(let path, let keeping):
             removeTree(path, keeping: keeping)
-        case .tidyInterruptedInstall(let directory, let record, let quietMinutes):
-            lines = tidy(directory: directory, record: record, waitsForQuiet: quietMinutes != nil)
+        case .tidyInterruptedInstall(let directory, let record, let quietMinutes, let service):
+            let hadRemains = folders["\(directory)/rollback"] != nil
+            lines = recover(in: directory, service: service)
+                ? (hadRemains ? [HostHelperScript.rolledBackLine] : [])
+                    + tidy(directory: directory, record: record, waitsForQuiet: quietMinutes != nil)
+                : [HostHelperScript.busyLine]
         case .usageQuery(_, _, _, _, let session, _):
             lines = ["__HEELER_USAGE_BEGIN_\(script.nonce)", usageBody(session: session), "__HEELER_USAGE_END_\(script.nonce):0"]
         case .tmuxUsageQuery(_, _, _, _, let socket, let storedPaths, _):
@@ -424,6 +451,108 @@ actor ScriptedHelperHost: HostHelperHost {
         }
         let framed = (["\(script.nonce) begin"] + lines + ["\(script.nonce) end"]).joined(separator: "\n") + "\n"
         return GitExecResult(stdout: Data(framed.utf8), stderr: Data(stderr.utf8), exitStatus: status)
+    }
+
+    /// As the real script does: it stops, swaps, starts and waits, and puts back what
+    /// was there when any of that fails.
+    private func promote(
+        _ staging: String, to app: String, service: HostHelperScript.Service, serviceFile: String, isKilled: Bool
+    ) async -> (lines: [String], status: Int32, stderr: String) {
+        let directory = (app as NSString).deletingLastPathComponent
+        let rollback = "\(directory)/rollback"
+        guard folders[rollback] == nil, folders[staging] != nil else { return (["at stop"], 1, "") }
+        folders[rollback] = 0o700
+        let replaces = folders[app] != nil
+        if replaces { files["\(rollback)/service"] = files[service.file] }
+        if let refusal = stop(service) {
+            removeTree(rollback)
+            return (["at stop"], refusal.status, refusal.message)
+        }
+        if replaces { move(app, to: "\(rollback)/app") }
+        move(staging, to: app)
+        journal.append("write \(service.file)")
+        files[service.file] = File(contents: Data(serviceFile.utf8), mode: 0o600)
+        if let duringPromote {
+            self.duringPromote = nil
+            await duringPromote()
+        }
+        if isKilled { return ([], 0, "") }
+        let refusal = start(service)
+        if refusal != nil || (replaces && newHelperDies) {
+            let phase = refusal == nil ? "at health" : "at start"
+            var end: [String] = []
+            if replaces {
+                end = [undo(in: directory, service: service) ? "rolled-back" : "rollback-failed"]
+            } else {
+                removeTree(rollback)
+            }
+            return ([phase] + end, refusal?.status ?? 1, refusal?.message ?? "")
+        }
+        removeTree(rollback)
+        for path in Array(files.keys) + Array(folders.keys)
+            where path.hasPrefix("\(directory)/\(HostHelperScript.stagingPrefix)")
+        {
+            files[path] = nil
+            folders[path] = nil
+        }
+        return (["at health"], 0, "")
+    }
+
+    /// Whether no `promote`'s remains are left, once any that can be are taken back.
+    private func recover(in directory: String, service: HostHelperScript.Service) -> Bool {
+        guard folders["\(directory)/rollback"] != nil else { return true }
+        guard !rollbackIsRecent else { return false }
+        _ = undo(in: directory, service: service)
+        return folders["\(directory)/rollback"] == nil
+    }
+
+    private func undo(in directory: String, service: HostHelperScript.Service) -> Bool {
+        let rollback = "\(directory)/rollback"
+        guard stop(service) == nil else { return false }
+        if folders["\(rollback)/app"] != nil {
+            removeTree("\(directory)/app")
+            move("\(rollback)/app", to: "\(directory)/app")
+        }
+        if let kept = files["\(rollback)/service"] { files[service.file] = kept }
+        let refusal = folders["\(directory)/app"] == nil ? nil : start(service)
+        removeTree(rollback)
+        return refusal == nil
+    }
+
+    private func stop(_ service: HostHelperScript.Service) -> (status: Int32, message: String)? {
+        switch service {
+        case .systemd(let unit):
+            guard files[unit] != nil else { return nil }
+            return systemctl(["stop", HostHelperScript.unitName])
+        case .launchd(let uid, _):
+            let arguments = ["bootout", HostHelperLaunchAgent.service(uid: uid)]
+            journal.append("launchctl \(arguments.joined(separator: " "))")
+            let answer = applyLaunchctl(arguments)
+            return agentLoaded && answer.status != 0 ? (answer.status, answer.stderr) : nil
+        }
+    }
+
+    private func start(_ service: HostHelperScript.Service) -> (status: Int32, message: String)? {
+        switch service {
+        case .systemd:
+            let name = HostHelperScript.unitName
+            for arguments in [["daemon-reload"], ["reset-failed", name], ["enable", name], ["restart", name]] {
+                if let refusal = systemctl(arguments) { return refusal }
+            }
+            return nil
+        case .launchd(let uid, let propertyList):
+            let arguments = ["bootstrap", HostHelperLaunchAgent.domain(uid: uid), propertyList]
+            journal.append("launchctl \(arguments.joined(separator: " "))")
+            let answer = applyLaunchctl(arguments)
+            return answer.status == 0 ? nil : (answer.status, answer.stderr)
+        }
+    }
+
+    private func systemctl(_ arguments: [String]) -> (status: Int32, message: String)? {
+        journal.append("systemctl \(arguments.joined(separator: " "))")
+        if let systemctlFailure, arguments.first != "reset-failed" { return (1, systemctlFailure) }
+        applySystemctl(arguments)
+        return nil
     }
 
     private func isStoppedByBootout(_ step: HostHelperScript.Step) -> Bool {
@@ -790,7 +919,11 @@ actor ScriptedHelperHost: HostHelperHost {
         if let record = files["\(directory)/installed.json"] {
             lines.append("record \(recordUnreadable ? "" : Self.hex(record.contents))")
         }
-        if (Array(files.keys) + Array(folders.keys)).contains(where: { Self.isLeftover($0, in: directory) }) {
+        let holdsRollback = folders["\(directory)/rollback"] != nil
+        if holdsRollback, rollbackIsRecent { lines.append(HostHelperScript.updateFinishingLine) }
+        if holdsRollback
+            || (Array(files.keys) + Array(folders.keys)).contains(where: { Self.isLeftover($0, in: directory) })
+        {
             lines.append(HostHelperScript.leftoverLine)
         }
         let app = "\(directory)/app"
@@ -825,7 +958,7 @@ actor ScriptedHelperHost: HostHelperHost {
         case .removeFiles(let paths): "removeFiles \(paths.joined(separator: " "))"
         case .removeEmptyFolders(let paths): "removeEmptyFolders \(paths.joined(separator: " "))"
         case .removeTree(let path, _): "removeTree \(path)"
-        case .tidyInterruptedInstall(_, _, let quietMinutes): quietMinutes == nil ? "tidy" : "tidy when quiet"
+        case .tidyInterruptedInstall(_, _, let quietMinutes, _): quietMinutes == nil ? "tidy" : "tidy when quiet"
         case .usageQuery(_, _, _, _, let session, _): "usageQuery \(session)"
         case .tmuxUsageQuery(_, _, _, _, let socket, _, _): "tmuxUsageQuery \(socket)"
         case .refreshTmuxPaths(let socket, _): "refreshTmuxPaths \(socket)"

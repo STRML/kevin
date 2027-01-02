@@ -9,13 +9,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { registeredSessions } from "../shared/delivery/registrations.js";
 import { normalizeTmuxSocketName } from "../tmux/socket-name.js";
 import { agyPromptProbe } from "./agy-prompt.js";
-import { hookSessions, statusOfEntry, takesSeed, withSeed } from "./hook-sessions.js";
+import { hookSessions, takesSeed, withSeed } from "./hook-sessions.js";
 import { processInspector, processStarts, processSurface, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
-import { agentKindNamed, holdsDialog, isDialog, isOmpTitle, noticesBySurface, paneSignal } from "./signals.js";
+import { agentKindNamed, holdsDialog, isOmpTitle, noticesBySurface, paneSignal } from "./signals.js";
 import { detectCmuxBackend, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
+import { statusShownFor } from "./turn-state.js";
 import { watchCmuxNext } from "./next-follower.js";
 
 const TIMINGS = {
@@ -153,25 +154,6 @@ function paneRecords({ terminals, notices, userPresent }, book, requests, seedOf
   return records;
 }
 
-function fallbackStatusFor(pane) {
-  if (pane.kind === "agy") {
-    if (pane.programState === "working" && pane.entry?.hookEvent !== "Stop") return "working";
-    return statusOfEntry(pane.entry);
-  }
-  if (pane.kind === "omp" || pane.kind === null) {
-    if (pane.programState === "working") return "working";
-    if (isDialog(pane.programState)) return "blocked";
-    if (pane.programState === "error" || pane.programState === "failed") return "error";
-    if (pane.programState === "idle" || pane.programState === "done") return "idle";
-  }
-  const programAt = pane.programAt ?? 0;
-  const entryAt = pane.entry?.updatedAt ?? 0;
-  const stopAt = pane.stopAt ?? 0;
-  if (pane.programState === "working" && programAt >= Math.max(entryAt, stopAt)) return "working";
-  if ((pane.programState === "idle" || pane.programState === "done") && programAt >= entryAt) return "idle";
-  return statusOfEntry(pane.entry);
-}
-
 /** The panes whose resolved status is mirrored to cmux/statuses.json. */
 export function statusItems(notifier, records) {
   const { terminals } = notifier.sessionNamed(CMUX_SESSION);
@@ -179,8 +161,7 @@ export function statusItems(notifier, records) {
     const turns = terminals.get(address)?.turns;
     const hasProgram = pane.programState !== null && pane.programState !== undefined && pane.programState !== "clear";
     if (turns === undefined || pane.excluded || pane.unsure || (pane.kind === null && !hasProgram)) return [];
-    const status = turns.agentStatus === "unknown" ? fallbackStatusFor(pane) : turns.agentStatus;
-    return [{ surface: pane.surface, status, counters: [turns.turn, turns.episode], pane }];
+    return [{ surface: pane.surface, status: statusShownFor(pane, turns), counters: [turns.turn, turns.episode], pane }];
   });
 }
 
@@ -349,7 +330,7 @@ function streamHealth({ steadyMs, log }) {
  * One cmux, for as long as it answers: snapshots on a request connection, woken
  * by an event stream that may close and reopen under them without ending this.
  */
-async function watch({ directory, home, connect, book, notifier, summaries, statuses, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
+async function watch({ directory, home, connect, book, notifier, listener, summaries, statuses, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
   const due = alarm();
   let seeds = new Map();
   let agyStates = new Map();
@@ -528,6 +509,7 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         (surface) => agyStates.get(surface),
       );
       report(notifier, book, records, isFirst);
+      listener?.updated({ boot: book.boot, inventory: records });
       // Off the path of an alert: it is read when it is read.
       const items = statusItems(notifier, records);
       statuses.refresh(book.boot, items);
@@ -548,6 +530,7 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
     summaries.clear();
     statuses.clear();
     notifier.noteEnded(CMUX_SESSION);
+    listener?.ended();
   }
 }
 
@@ -566,7 +549,8 @@ export function report(notifier, book, records, isFirst) {
 
 /**
  * Follows cmux while a device is registered for it, sending through the Helper's
- * delivery. Everything but `directory` and `log` has the Mac's own default.
+ * delivery. `listener` hears each look and the end of a cmux. Everything but
+ * `directory` and `log` has the Mac's own default.
  */
 export function start({
   directory,
@@ -576,6 +560,7 @@ export function start({
   inspectProcess = processInspector(),
   userActive = userActivityReader(),
   sendAlert,
+  listener = null,
   retryTimers,
   home = homedir(),
   startsOf = processStarts(),
@@ -648,6 +633,7 @@ export function start({
               appConnect: backend.appSocket ? socketConnector(backend.appSocket) : null,
               book,
               notifier,
+              listener,
               summaries,
               statuses,
               seeder,
@@ -669,6 +655,7 @@ export function start({
             connect: socketConnector(backend.socket),
             book,
             notifier,
+            listener,
             summaries,
             statuses,
             seeder,
@@ -690,6 +677,7 @@ export function start({
           connect: resolvedConnect,
           book,
           notifier,
+          listener,
           summaries,
           statuses,
           seeder,

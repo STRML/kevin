@@ -6,13 +6,14 @@ enum HostHelperCompatibility {
     /// `plugin/helper/version.json` when this app was built. The shared
     /// `plugin/test-vectors/host-helper-version-v1.json` pins both sides, so a
     /// Helper release must update this constant too.
-    static let bundled = PluginVersion(0, 5, 45)
+    static let bundled = PluginVersion(0, 5, 46)
     /// The first Helper that sends Agent Notifications.
     static let firstWithNotifications = PluginVersion(0, 4, 0)
     /// The first Helper that drives a Live Activity through the Push Relay.
     static let firstWithLiveActivities = PluginVersion(0, 5, 0)
     static let firstWithRex = PluginVersion(0, 5, 14)
     static let firstWithCmux = PluginVersion(0, 5, 16)
+    static let firstWithCmuxLiveActivities = PluginVersion(0, 5, 46)
 }
 
 /// `plugin/helper/manifest.json`: the version and every other file's SHA-256,
@@ -143,6 +144,13 @@ struct HostHelperLayout: Sendable, Equatable {
     }
 
     func file(named name: String) -> String { "\(directory)/\(name)" }
+
+    func service(uid: String) -> HostHelperScript.Service {
+        switch manager {
+        case .systemd: .systemd(unit: unit)
+        case .launchd: .launchd(uid: uid, propertyList: launchAgent)
+        }
+    }
 
     /// Every folder down to the deepest ones the install needs, parents first.
     func folderChain(reaching extensionFolders: [String]) -> [String] {
@@ -338,7 +346,9 @@ struct HostHelperReading: Sendable, Equatable {
     }
 
     /// Why nothing of the Helper's may be stopped, loaded, tidied or removed.
-    var refusal: HostHelperError? { sharedDirectoryError ?? recordError }
+    var refusal: HostHelperError? {
+        sharedDirectoryError ?? recordError ?? (probe?.updateFinishing == true ? .updateFinishing : nil)
+    }
 
     var unsupportedPlatform: HostHelperUnsupportedPlatform? {
         guard let probe else { return .nativeWindows }
@@ -446,7 +456,9 @@ struct HostHelperReading: Sendable, Equatable {
     /// What the install sheet offers. Nothing on a Host that cannot run it, or
     /// that has nothing to fix.
     var installAction: HostHelperInstallAction? {
-        guard unsupportedPlatform == nil, nodePath != nil, sharedDirectoryError == nil else { return nil }
+        guard unsupportedPlatform == nil, nodePath != nil, sharedDirectoryError == nil,
+            probe?.updateFinishing != true
+        else { return nil }
         switch integrity {
         case .absent: return .install
         case .damaged: return .repair
@@ -467,10 +479,11 @@ struct HostHelperReading: Sendable, Equatable {
         probe?.extensionFolders?.contains { !$0.installed } ?? false
     }
 
-    /// What an install that stopped partway leaves: a staging folder or half-written
-    /// file in the Helper directory, or a record with no Helper beside it.
+    /// What an install that stopped partway leaves: a staging folder, half-written
+    /// file or replaced Helper in the Helper directory, or a record with no Helper
+    /// beside it. One that may still be running has left nothing yet.
     var leftInterruptedInstall: Bool {
-        guard unsupportedPlatform == nil, let probe else { return false }
+        guard unsupportedPlatform == nil, let probe, !probe.updateFinishing else { return false }
         return probe.leftovers || (probe.hasRecord && !probe.appPresent)
     }
 
@@ -586,25 +599,25 @@ struct HostHelperNotificationStanding: Sendable, Equatable {
             drivesLiveActivity = false
             return
         }
-        let minimumLiveActivity =
-            serverKind == .rex
-            ? HostHelperCompatibility.firstWithRex
-            : HostHelperCompatibility.firstWithLiveActivities
+        let minimumLiveActivity = switch serverKind {
+        case .rex: HostHelperCompatibility.firstWithRex
+        case .cmux: HostHelperCompatibility.firstWithCmuxLiveActivities
+        default: HostHelperCompatibility.firstWithLiveActivities
+        }
         let lacksLiveActivity = installedVersion.map { $0 < minimumLiveActivity } ?? false
-        let supportsLiveActivity = serverKind != .cmux && !lacksLiveActivity
         switch status {
         case .installed, .newer:
             canRegister = true
             requirement =
                 lacksLiveActivity
                 ? String(localized: "Host Helper: \(presentation.value). Live Activity needs a newer Host Helper. \(action)") : nil
-            drivesLiveActivity = supportsLiveActivity
+            drivesLiveActivity = !lacksLiveActivity
         case .lingerOff, .serviceNodeGone:
             // It runs now, so it notifies, only not once the last login has ended
             // or once this process ends.
             canRegister = true
             requirement = asRequirement
-            drivesLiveActivity = supportsLiveActivity
+            drivesLiveActivity = !lacksLiveActivity
         case .notInstalled, .damaged, .nodeMissing, .serviceFailed:
             canRegister = false
             requirement = asRequirement
@@ -728,6 +741,7 @@ enum HostHelperError: Error, Equatable {
     case sharedDirectory(directory: String)
     case stagingForeign(path: String)
     case stagingUnreadable
+    case updateFinishing
 
     var message: String {
         switch self {
@@ -761,6 +775,8 @@ enum HostHelperError: Error, Equatable {
             String(localized: "The folder this install stages the Host Helper in holds \(path), which is not one of its files. Delete the staging folder on the Host, then install again.")
         case .stagingUnreadable:
             String(localized: "Kevin could not read the whole of the folder this install stages the Host Helper in, so it trusts none of it. Delete the staging folder on the Host, then install again.")
+        case .updateFinishing:
+            String(localized: "An update of the Host Helper is still finishing on this Host. Check again in a minute.")
         case .sharedDirectory(let directory):
             String(localized: "The Host Helper folder \(directory) leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again.")
         }
