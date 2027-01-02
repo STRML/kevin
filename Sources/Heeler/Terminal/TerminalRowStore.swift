@@ -393,7 +393,7 @@ struct TerminalRowStore: Sendable {
         guard !query.isEmpty else { return [] }
         let queryBytes = Array(query.utf8)
         let isASCIIQuery = queryBytes.allSatisfy { $0 < 0x80 }
-        let lowerQueryBytes: [UInt8] = isASCIIQuery ? queryBytes.map { Self.asciiLower($0) } : []
+        let lowerQueryBytes: [UInt8] = isASCIIQuery ? queryBytes.map(Self.asciiLower) : []
         var matches: [TerminalSearchMatch] = []
 
         func scan(_ rows: [TerminalStyledRow], region: TerminalHistoryRegion) {
@@ -403,40 +403,9 @@ struct TerminalRowStore: Sendable {
                 if isASCIIQuery, text.utf8.count >= lowerQueryBytes.count,
                    text.utf8.allSatisfy({ $0 < 0x80 })
                 {
-                    let foundOffsets: [Int]? = text.utf8.withContiguousStorageIfAvailable { buf in
-                        guard let base = buf.baseAddress else { return [] }
-                        let count = buf.count
-                        let qCount = lowerQueryBytes.count
-                        var hits: [Int] = []
-                        var i = 0
-                        while i <= count - qCount {
-                            var matched = true
-                            for j in 0..<qCount {
-                                if Self.asciiLower(base[i + j]) != lowerQueryBytes[j] {
-                                    matched = false
-                                    break
-                                }
-                            }
-                            if matched {
-                                hits.append(i)
-                                i += qCount
-                            } else {
-                                i += 1
-                            }
-                        }
-                        return hits
-                    }
-                    if let foundOffsets {
-                        let qCount = lowerQueryBytes.count
-                        for start in foundOffsets {
-                            matches.append(TerminalSearchMatch(
-                                region: region, row: rowIdx, columnRange: start..<(start + qCount)))
-                        }
-                    } else {
-                        Self.scanASCIISlow(
-                            text: text, lowerQueryBytes: lowerQueryBytes,
-                            region: region, row: rowIdx, into: &matches)
-                    }
+                    Self.scanASCII(
+                        text: text, lowerQueryBytes: lowerQueryBytes,
+                        region: region, row: rowIdx, into: &matches)
                     continue
                 }
                 Self.scanUnicode(
@@ -455,21 +424,40 @@ struct TerminalRowStore: Sendable {
         (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 0x20) : byte
     }
 
-    private static func scanASCIISlow(
+    private static func scanASCII(
         text: String,
         lowerQueryBytes: [UInt8],
         region: TerminalHistoryRegion,
         row: Int,
         into matches: inout [TerminalSearchMatch]
     ) {
-        let bytes = Array(text.utf8)
         let qCount = lowerQueryBytes.count
-        guard bytes.count >= qCount else { return }
+        let scanned = text.utf8.withContiguousStorageIfAvailable { buf -> Void in
+            scanASCIIBuffer(buf, lowerQueryBytes: lowerQueryBytes, qCount: qCount, region: region, row: row, into: &matches)
+        }
+        if scanned == nil {
+            let bytes = Array(text.utf8)
+            bytes.withUnsafeBufferPointer { buf in
+                scanASCIIBuffer(buf, lowerQueryBytes: lowerQueryBytes, qCount: qCount, region: region, row: row, into: &matches)
+            }
+        }
+    }
+
+    private static func scanASCIIBuffer(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        lowerQueryBytes: [UInt8],
+        qCount: Int,
+        region: TerminalHistoryRegion,
+        row: Int,
+        into matches: inout [TerminalSearchMatch]
+    ) {
+        guard let base = buf.baseAddress, buf.count >= qCount else { return }
+        let limit = buf.count - qCount
         var i = 0
-        while i <= bytes.count - qCount {
+        while i <= limit {
             var matched = true
             for j in 0..<qCount {
-                if asciiLower(bytes[i + j]) != lowerQueryBytes[j] {
+                if asciiLower(base[i + j]) != lowerQueryBytes[j] {
                     matched = false
                     break
                 }

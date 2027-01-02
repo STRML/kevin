@@ -193,6 +193,12 @@ extension RemoteDirectoryListing {
     /// Links one listing follows; past them it reads as truncated.
     static let maximumFollowedLinks = 100
 
+    private static func isSafeEntryName(_ name: String) -> Bool {
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        if name.contains("/") || name.contains("\\") { return false }
+        return !name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+    }
+
     /// One directory's subdirectories and symbolic links that resolve to a
     /// directory, sorted by name, over injected listing/stat closures so both
     /// `HostServices` callers and single-session SFTP callers reuse the exact
@@ -213,6 +219,7 @@ extension RemoteDirectoryListing {
         var followed = 0
         for entry in listing.entries {
             try Task.checkCancellation()
+            guard isSafeEntryName(entry.name) else { continue }
             switch entry.status.kind {
             case .directory:
                 directories.append(entry.name)

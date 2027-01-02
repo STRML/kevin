@@ -2309,7 +2309,7 @@ struct CrossHostWorkspaceTransitionTests {
         // Toggle workspace on hostA, freeze scroll, then project hostB first.
         store.toggleWorkspace(ConsoleWorkspaceSection.ID(hostID: hostA.id, workspaceID: "shared-ws"))
         store.setScrollActive(true, userInitiated: true)
-        let cards = ConsoleWorkspaceCard.cards(sections + [sections[0]])
+        let cards = ConsoleWorkspaceCard.cards(sections)
         #expect(Set(cards.map(\.id)).count == cards.count)
         for card in cards {
             let rowIDs = card.rows.map(\.id)

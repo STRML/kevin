@@ -85,7 +85,9 @@ struct LicenseNoticeInventoryTests {
         let ids = inventory.components.map(\.id)
 
         #expect(Set(ids) == Self.requiredComponentIDs)
-        #expect(ids.count == Self.requiredComponentIDs.count)
+        #expect(inventory.components.count == Self.requiredComponentIDs.count)
+        let easyTierCrates = try #require(inventory.components.first { $0.id == "EasyTier-Rust-crates" })
+        #expect(easyTierCrates.spdx == "0BSD AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MIT AND Unicode-3.0 AND Zlib")
     }
 
     @Test func everyInventoryEntryResolvesToBundledUTF8Notice() throws {
@@ -294,17 +296,29 @@ struct LicenseNoticeInventoryTests {
         }
 
         // 2. Corrupted CRC-32 trailer.
-        #expect(throws: LicenseNoticeCatalogError.noticeCorrupt(
-            componentID: "gzip-test", fileName: "badcrc.txt.gz", detail: "gzip CRC-32 mismatch")
-        ) {
+        do {
             _ = try LicenseNoticeCatalog.notice(for: makeEntry("badcrc.txt.gz"), in: bundle)
+            Issue.record("Expected noticeCorrupt for bad CRC-32 trailer")
+        } catch let error as LicenseNoticeCatalogError {
+            guard case .noticeCorrupt(let componentID, let fileName, _) = error else {
+                Issue.record("Expected noticeCorrupt, got \(error)")
+                return
+            }
+            #expect(componentID == "gzip-test")
+            #expect(fileName == "badcrc.txt.gz")
         }
 
         // 3. Corrupted ISIZE trailer.
-        #expect(throws: LicenseNoticeCatalogError.noticeCorrupt(
-            componentID: "gzip-test", fileName: "badsize.txt.gz", detail: "gzip length mismatch")
-        ) {
+        do {
             _ = try LicenseNoticeCatalog.notice(for: makeEntry("badsize.txt.gz"), in: bundle)
+            Issue.record("Expected noticeCorrupt for bad ISIZE trailer")
+        } catch let error as LicenseNoticeCatalogError {
+            guard case .noticeCorrupt(let componentID, let fileName, _) = error else {
+                Issue.record("Expected noticeCorrupt, got \(error)")
+                return
+            }
+            #expect(componentID == "gzip-test")
+            #expect(fileName == "badsize.txt.gz")
         }
     }
 

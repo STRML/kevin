@@ -186,15 +186,12 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     var onWillShowOverlay: (() -> Void)?
     /// Called whenever `isViewingHistory` transitions.
     var onViewingHistoryChanged: ((_ isViewingHistory: Bool) -> Void)?
-    /// Called when a tapped URL passes `TerminalLinkPolicy` (`http`/`https` only)
-    /// so the host always routes through the confirmation prompt (invariant G8).
-    var onOpenLink: ((URL) -> Void)?
     /// Called when a long-press selection finishes and the host should present
     /// the standard Copy edit menu anchored at the given rect in `self` coordinates.
     var onSelectionMenuRequested: ((CGRect) -> Void)?
     /// Called when active selection presence changes (for gesture coordination).
     var onSelectionChanged: ((Bool) -> Void)?
-    /// Testable pasteboard sink used by `copySelection()`.
+    /// Pasteboard sink used by `copySelection()`.
     var copyText: (String) -> Void = { UIPasteboard.general.string = $0 }
     /// Called whenever Find match list or active index updates.
     var onFindStateChanged: ((_ currentIndex: Int?, _ totalCount: Int) -> Void)?
@@ -212,15 +209,6 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             return nil
         }
         return findMatches[index]
-    }
-
-    var findMatchRectsForTesting: [CGRect] {
-        var rects: [CGRect] = []
-        rects.reserveCapacity(findMatches.count)
-        for match in findMatches {
-            rects.append(rect(for: match, in: match.region, bodyOffset: 0))
-        }
-        return rects
     }
 
     /// True when resting at the live bottom edge with nothing below to scroll to.
@@ -627,6 +615,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             && !(wantsLiveBottom && wasAtPhoneBottom)
             && !(wasAtPhoneBottom && !isUserDragging && !scrollView.isDragging && !scrollView.isDecelerating)
         let oldTheme = store.theme
+        let oldLiveWindowStart = store.liveWindowStart
+        let oldPinnedTopCount = store.pinnedTopRows.count
         let targetRows = max(1, localGridSize.rows)
         lastCursor = grid.cursor
         lastCursorGridRows = grid.rows
@@ -701,22 +691,40 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             lastRemoteScrollAt = 0
         }
 
+        let removedPinnedTop = (update.pinnedBandsChanged && store.pinnedTopRows.count > oldPinnedTopCount)
+            ? max(0, store.pinnedTopRows.count - oldPinnedTopCount - update.pinnedTopOffsetAdjustment)
+            : 0
         if update.reset || store.theme != oldTheme {
             if update.reset {
                 clearSelection()
+            } else {
+                adjustSelectionForRowShift(
+                    prepended: update.prependedTopRows,
+                    trimmed: update.trimmedTopRows,
+                    removedPinnedTop: removedPinnedTop,
+                    oldLiveWindowStart: oldLiveWindowStart)
             }
             purgeTiles()
         } else {
             if hadPrepended || hadTrimmed {
                 tileRowOrigin += update.trimmedTopRows - update.prependedTopRows
-                adjustSelectionForRowShift(prepended: update.prependedTopRows, trimmed: update.trimmedTopRows)
             }
+            adjustSelectionForRowShift(
+                prepended: update.prependedTopRows,
+                trimmed: update.trimmedTopRows,
+                removedPinnedTop: removedPinnedTop,
+                oldLiveWindowStart: oldLiveWindowStart)
             if let dirty = update.dirtyRowRange {
                 invalidateTiles(forBodyRows: dirty)
             }
         }
         if !findQuery.isEmpty {
-            refreshFindMatches(preservingCurrentMatch: !update.reset)
+            refreshFindMatches(
+                preservingCurrentMatch: !update.reset,
+                prepended: update.prependedTopRows,
+                trimmed: update.trimmedTopRows,
+                removedPinnedTop: removedPinnedTop,
+                oldLiveWindowStart: oldLiveWindowStart)
         }
 
         if update.pinnedBandsChanged || update.reset || store.theme != oldTheme {
@@ -971,22 +979,15 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     /// Maps a point in this view's coordinate space to a region and 0-based cell.
     func hitTestCell(
-        at point: CGPoint,
-        clampingColumn: Bool = false
+        at point: CGPoint
     ) -> (region: TerminalHistoryRegion, cell: TerminalHistoryCell)? {
         if isDirectMode, pendingLiveGrid != nil {
             flushPendingLiveGridIfNeeded()
         }
         guard !store.isEmpty, cellSize.width > 0, cellSize.height > 0 else { return nil }
         let gridColumns = max(1, store.columns > 0 ? store.columns : localGridSize.columns)
-        let rawColumn = Int(floor((point.x - gridOrigin.x) / cellSize.width))
-        let column: Int
-        if clampingColumn {
-            column = min(max(0, rawColumn), gridColumns - 1)
-        } else {
-            guard rawColumn >= 0, rawColumn < gridColumns else { return nil }
-            column = rawColumn
-        }
+        let column = Int(floor((point.x - gridOrigin.x) / cellSize.width))
+        guard column >= 0, column < gridColumns else { return nil }
 
         if !store.pinnedTopRows.isEmpty,
            point.y >= gridOrigin.y,
@@ -1007,53 +1008,16 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
 
         let body = bodyFrame
-        guard !store.bodyRows.isEmpty, clampingColumn || body.contains(point) else { return nil }
-        guard body.contains(point) else {
-            if point.y < body.minY {
-                let topRow = max(0, min(store.bodyRows.count - 1, Int(floor(scrollView.contentOffset.y / cellSize.height))))
-                return (.body, TerminalHistoryCell(row: topRow, column: column))
-            }
-            let bottomRow = max(
-                0,
-                min(store.bodyRows.count - 1, Int(floor((scrollView.contentOffset.y + body.height - 0.5) / cellSize.height))))
-            return (.body, TerminalHistoryCell(row: bottomRow, column: column))
-        }
+        guard !store.bodyRows.isEmpty, body.contains(point) else { return nil }
         let contentY = (point.y - body.minY) + scrollView.contentOffset.y
         let bodyRow = Int(floor(contentY / cellSize.height))
         guard bodyRow >= 0, bodyRow < store.bodyRows.count else { return nil }
         return (.body, TerminalHistoryCell(row: bodyRow, column: column))
     }
 
-    /// Resolves a tapped `http`/`https` URL inside visible scrollback rows,
-    /// strictly enforcing `TerminalLinkPolicy` (hard invariant G8).
-    func webURL(at point: CGPoint) -> URL? {
-        guard let hit = visibleLinesAndCell(at: point) else { return nil }
-        return TerminalLinkPolicy.url(
-            inViewportLines: hit.lines,
-            atRow: hit.row,
-            column: hit.column,
-            gridColumns: hit.gridColumns)
-    }
-
-    /// Handles a tap on the history overlay: clears active selection first,
-    /// otherwise forwards only `TerminalLinkPolicy`-approved web URLs to
-    /// `onOpenLink` (which presents the confirmation prompt, never auto-opening).
-    @discardableResult
-    func handleTap(at point: CGPoint) -> Bool {
-        if hasSelection {
-            clearSelection()
-            return true
-        }
-        if let url = webURL(at: point) {
-            onOpenLink?(url)
-            return true
-        }
-        return false
-    }
-
     @discardableResult
     func beginSelection(at point: CGPoint) -> Bool {
-        guard !isHidden, let hit = hitTestCell(at: point, clampingColumn: false) else {
+        guard !isHidden, let hit = hitTestCell(at: point) else {
             return false
         }
         let rows = store.rows(in: hit.region)
@@ -1124,14 +1088,53 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
     }
 
-    private func adjustSelectionForRowShift(prepended: Int, trimmed: Int) {
-        guard var current = selectionRange, current.region == .body else { return }
-        let delta = prepended - trimmed
-        guard delta != 0 else { return }
-        let count = store.bodyRows.count
-        let newAnchorRow = current.anchor.row + delta
-        let newHeadRow = current.head.row + delta
-        guard (0..<count).contains(newAnchorRow), (0..<count).contains(newHeadRow) else {
+    private func shiftedBodyRow(
+        _ row: Int,
+        prepended: Int,
+        trimmed: Int,
+        removedPinnedTop: Int,
+        oldLiveWindowStart: Int
+    ) -> Int? {
+        var next = row
+        if removedPinnedTop > 0 {
+            if next >= oldLiveWindowStart + removedPinnedTop {
+                next -= removedPinnedTop
+            } else if next >= oldLiveWindowStart {
+                return nil
+            }
+        }
+        next += prepended - trimmed
+        return (0..<store.bodyRows.count).contains(next) ? next : nil
+    }
+
+    private func adjustSelectionForRowShift(
+        prepended: Int,
+        trimmed: Int,
+        removedPinnedTop: Int,
+        oldLiveWindowStart: Int
+    ) {
+        guard var current = selectionRange else { return }
+        guard current.region == .body else {
+            validateSelectionBounds()
+            return
+        }
+        guard prepended != 0 || trimmed != 0 || removedPinnedTop != 0 else {
+            validateSelectionBounds()
+            return
+        }
+        guard let newAnchorRow = shiftedBodyRow(
+            current.anchor.row,
+            prepended: prepended,
+            trimmed: trimmed,
+            removedPinnedTop: removedPinnedTop,
+            oldLiveWindowStart: oldLiveWindowStart),
+            let newHeadRow = shiftedBodyRow(
+                current.head.row,
+                prepended: prepended,
+                trimmed: trimmed,
+                removedPinnedTop: removedPinnedTop,
+                oldLiveWindowStart: oldLiveWindowStart)
+        else {
             clearSelection()
             return
         }
@@ -1140,8 +1143,18 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         selectionRange = current
     }
 
-    /// Selection highlight rectangles in this view's coordinate space.
-    func selectionRects(for range: TerminalHistorySelectionRange) -> [CGRect] {
+    private func validateSelectionBounds() {
+        guard let current = selectionRange else { return }
+        let count = store.rows(in: current.region).count
+        guard (0..<count).contains(current.anchor.row), (0..<count).contains(current.head.row) else {
+            clearSelection()
+            return
+        }
+    }
+
+    /// Selection highlight rectangles in this view's coordinate space
+    /// (pass `bodyOriginY: 0` for layers inside `tileContainer`).
+    func selectionRects(for range: TerminalHistorySelectionRange, bodyOriginY: CGFloat? = nil) -> [CGRect] {
         let rows = store.rows(in: range.region)
         guard !rows.isEmpty, cellSize.width > 0, cellSize.height > 0 else { return [] }
         let start = range.start
@@ -1153,7 +1166,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         switch range.region {
         case .pinnedTop: originY = gridOrigin.y
         case .pinnedBottom: originY = pinnedBottomTop
-        case .body: originY = bodyFrame.minY - scrollView.contentOffset.y
+        case .body: originY = bodyOriginY ?? (bodyFrame.minY - scrollView.contentOffset.y)
         }
         var rects: [CGRect] = []
         rects.reserveCapacity(lastRow - start.row + 1)
@@ -1174,37 +1187,22 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        guard let range = selectionRange, !isHidden, cellSize.width > 0, cellSize.height > 0 else {
+        guard let range = selectionRange, !isHidden else {
             selectionLayer.path = nil
             pinnedTopSelectionLayer.path = nil
             pinnedBottomSelectionLayer.path = nil
             return
         }
-        let rows = store.rows(in: range.region)
-        guard !rows.isEmpty else {
+        let rects = selectionRects(for: range, bodyOriginY: 0)
+        guard !rects.isEmpty else {
             selectionLayer.path = nil
             pinnedTopSelectionLayer.path = nil
             pinnedBottomSelectionLayer.path = nil
             return
         }
-        let start = range.start
-        let end = range.end
-        let lastRow = min(rows.count - 1, max(start.row, end.row))
-        let maxCol = max(1, store.columns > 0 ? store.columns : localGridSize.columns)
         let path = CGMutablePath()
-        let baseY: CGFloat = switch range.region {
-        case .pinnedTop: gridOrigin.y
-        case .pinnedBottom: pinnedBottomTop
-        case .body: 0
-        }
-        for rowIdx in max(0, start.row)...lastRow {
-            let low = rowIdx == start.row ? max(0, min(maxCol - 1, start.column)) : 0
-            let high = rowIdx == lastRow ? max(low + 1, min(maxCol, end.column + 1)) : maxCol
-            path.addRect(CGRect(
-                x: gridOrigin.x + CGFloat(low) * cellSize.width,
-                y: baseY + CGFloat(rowIdx) * cellSize.height,
-                width: CGFloat(high - low) * cellSize.width,
-                height: cellSize.height))
+        for box in rects {
+            path.addRect(box)
         }
         selectionLayer.path = range.region == .body ? path : nil
         pinnedTopSelectionLayer.path = range.region == .pinnedTop ? path : nil
@@ -1299,12 +1297,31 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         updateFindOverlay()
     }
 
-    private func refreshFindMatches(preservingCurrentMatch: Bool) {
+    private func refreshFindMatches(
+        preservingCurrentMatch: Bool,
+        prepended: Int = 0,
+        trimmed: Int = 0,
+        removedPinnedTop: Int = 0,
+        oldLiveWindowStart: Int = 0
+    ) {
         let previous = preservingCurrentMatch ? currentFindMatch : nil
+        let shiftedPrevious: TerminalSearchMatch? = previous.flatMap { match in
+            guard match.region == .body else { return match }
+            guard let newRow = shiftedBodyRow(
+                match.row,
+                prepended: prepended,
+                trimmed: trimmed,
+                removedPinnedTop: removedPinnedTop,
+                oldLiveWindowStart: oldLiveWindowStart)
+            else {
+                return nil
+            }
+            return TerminalSearchMatch(region: .body, row: newRow, columnRange: match.columnRange)
+        }
         rebuildFindMatches()
         if findMatches.isEmpty {
             currentFindMatchIndex = nil
-        } else if let previous, let exact = findMatches.firstIndex(of: previous) {
+        } else if let shiftedPrevious, let exact = findMatches.firstIndex(of: shiftedPrevious) {
             currentFindMatchIndex = exact
         } else if let currentFindMatchIndex {
             self.currentFindMatchIndex = min(currentFindMatchIndex, findMatches.count - 1)
@@ -1328,11 +1345,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
     }
 
-    private func rect(for match: TerminalSearchMatch, in region: TerminalHistoryRegion, bodyOffset: CGFloat) -> CGRect {
-        let originY: CGFloat = switch region {
+    private func rect(for match: TerminalSearchMatch) -> CGRect {
+        let originY: CGFloat = switch match.region {
         case .pinnedTop: gridOrigin.y
         case .pinnedBottom: pinnedBottomTop
-        case .body: bodyOffset
+        case .body: 0
         }
         return CGRect(
             x: gridOrigin.x + CGFloat(match.columnRange.lowerBound) * cellSize.width,
@@ -1381,7 +1398,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             let matchIndex = bodyFindMatchIndices[idx]
             let match = findMatches[matchIndex]
             if match.row > bottomVisibleRow { break }
-            let box = rect(for: match, in: .body, bodyOffset: 0)
+            let box = rect(for: match)
             if matchIndex == currentFindMatchIndex {
                 bodyActive.addRect(box)
             } else {
@@ -1392,11 +1409,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         findPassiveLayer.path = bodyPassive
         findActiveLayer.path = bodyActive
 
-        func fillPinned(_ indices: [Int], region: TerminalHistoryRegion, passiveLayer: CAShapeLayer, activeLayer: CAShapeLayer) {
+        func fillPinned(_ indices: [Int], passiveLayer: CAShapeLayer, activeLayer: CAShapeLayer) {
             let passive = CGMutablePath()
             let active = CGMutablePath()
             for matchIndex in indices {
-                let box = rect(for: findMatches[matchIndex], in: region, bodyOffset: 0)
+                let box = rect(for: findMatches[matchIndex])
                 if matchIndex == currentFindMatchIndex {
                     active.addRect(box)
                 } else {
@@ -1407,10 +1424,10 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             activeLayer.path = active
         }
         fillPinned(
-            pinnedTopFindMatchIndices, region: .pinnedTop,
+            pinnedTopFindMatchIndices,
             passiveLayer: pinnedTopFindPassiveLayer, activeLayer: pinnedTopFindActiveLayer)
         fillPinned(
-            pinnedBottomFindMatchIndices, region: .pinnedBottom,
+            pinnedBottomFindMatchIndices,
             passiveLayer: pinnedBottomFindPassiveLayer, activeLayer: pinnedBottomFindActiveLayer)
     }
 
@@ -1789,6 +1806,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 if let dirty = snap.dirtyRowRange {
                     invalidateTiles(forBodyRows: dirty)
                 }
+                validateSelectionBounds()
                 layoutScrollGeometry(keepPinnedToBottom: true)
                 if !findQuery.isEmpty {
                     refreshFindMatches(preservingCurrentMatch: true)

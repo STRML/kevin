@@ -510,7 +510,34 @@ struct TerminalLinkTapTests {
         #expect(url == expected)
     }
 
-    @Test("TerminalHistoryScrollView strictly allows http/https via confirmation prompt and rejects unsafe schemes")
+    private func makeTerminalView(frame: CGRect, grid: CmuxGrid) -> HeelerTerminalView {
+        let terminalView = HeelerTerminalView(
+            frame: frame,
+            onSizeChanged: nil,
+            onViewportTextChanged: nil,
+            onSend: nil,
+            onScroll: nil,
+            onPaste: nil,
+            theme: .default,
+            fontSize: 12,
+            fontFamily: nil,
+            clipboard: .system)
+        terminalView.historyScrollView.frame = CGRect(origin: .zero, size: frame.size)
+        terminalView.historyScrollView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: grid.columns,
+            rows: grid.rows,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+        terminalView.historyScrollView.ingest(grid)
+        terminalView.historyScrollView.isHidden = false
+        terminalView.historyScrollView.layoutIfNeeded()
+        return terminalView
+    }
+
+    @Test("HeelerTerminalView tap on visible history strictly allows http/https via confirmation prompt and rejects unsafe schemes")
     func historyScrollViewWebURLStrictlyEnforcesHTTPAndHTTPSOnly() throws {
         let rows = [
             "safe1 https://example.com/docs",
@@ -537,44 +564,39 @@ struct TerminalLinkTapTests {
             rowSpaceRevision: 1,
             anchor: "screen")
 
-        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 640, height: 128))
-        historyView.updateMetrics(
-            gridOrigin: .zero,
-            cellSize: CGSize(width: 8, height: 16),
-            columns: 80,
-            rows: rows.count,
-            fontSize: 12,
-            fontFamily: nil,
-            theme: .default)
-        historyView.ingest(grid)
-        historyView.isHidden = false
-        historyView.layoutIfNeeded()
+        let terminalView = makeTerminalView(frame: CGRect(x: 0, y: 0, width: 720, height: 128), grid: grid)
 
         let prompt = TerminalLinkPromptState()
         var opened: [URL] = []
-        historyView.onOpenLink = { url in prompt.request(url) }
+        terminalView.onOpenLink = { url in prompt.request(url) }
 
         // Row 0: https://example.com/docs at col 10 -> x = 84, y = 8.
         let httpsPoint = CGPoint(x: 84, y: 8)
-        #expect(historyView.webURL(at: httpsPoint) == URL(string: "https://example.com/docs"))
-        #expect(historyView.handleTap(at: httpsPoint))
+        #expect(terminalView.webURL(at: httpsPoint) == URL(string: "https://example.com/docs"))
+        terminalView.handleTapPoint(httpsPoint)
         #expect(prompt.pending?.url == URL(string: "https://example.com/docs"))
         #expect(opened.isEmpty)
         prompt.confirm { opened.append($0) }
         #expect(opened == [try #require(URL(string: "https://example.com/docs"))])
 
         // Row 1: http://example.org/help at col 10 -> x = 84, y = 24.
-        #expect(historyView.handleTap(at: CGPoint(x: 84, y: 24)))
+        terminalView.handleTapPoint(CGPoint(x: 84, y: 24))
         #expect(prompt.pending?.url == URL(string: "http://example.org/help"))
         prompt.cancel()
 
         // Rows 2..7: every non-http(s) scheme must be rejected with zero prompts.
         for rowIdx in 2..<rows.count {
             let point = CGPoint(x: 84, y: CGFloat(rowIdx) * 16 + 8)
-            #expect(historyView.webURL(at: point) == nil, "row \(rowIdx) must not resolve as a web URL")
-            #expect(!historyView.handleTap(at: point))
+            #expect(terminalView.webURL(at: point) == nil, "row \(rowIdx) must not resolve as a web URL")
+            terminalView.handleTapPoint(point)
             #expect(prompt.pending == nil)
         }
+
+        // Blank right margin outside the 640pt history grid must never fall through to the obscured live terminal.
+        let blankMarginPoint = CGPoint(x: 700, y: 8)
+        #expect(terminalView.webURL(at: blankMarginPoint) == nil)
+        terminalView.handleTapPoint(blankMarginPoint)
+        #expect(prompt.pending == nil)
     }
 
     @Test("Tapping while selection is active clears selection without opening a link underneath")
@@ -595,27 +617,16 @@ struct TerminalLinkTapTests {
             rowSpaceRevision: 1,
             anchor: "screen")
 
-        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 640, height: 16))
-        historyView.updateMetrics(
-            gridOrigin: .zero,
-            cellSize: CGSize(width: 8, height: 16),
-            columns: 80,
-            rows: 1,
-            fontSize: 12,
-            fontFamily: nil,
-            theme: .default)
-        historyView.ingest(grid)
-        historyView.isHidden = false
-        historyView.layoutIfNeeded()
+        let terminalView = makeTerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 16), grid: grid)
 
         var prompted: [URL] = []
-        historyView.onOpenLink = { prompted.append($0) }
+        terminalView.onOpenLink = { prompted.append($0) }
 
         let linkPoint = CGPoint(x: 84, y: 8)
-        #expect(historyView.beginSelection(at: linkPoint))
-        #expect(historyView.hasSelection)
-        #expect(historyView.handleTap(at: linkPoint))
-        #expect(!historyView.hasSelection)
+        #expect(terminalView.historyScrollView.beginSelection(at: linkPoint))
+        #expect(terminalView.historyScrollView.hasSelection)
+        terminalView.handleTapPoint(linkPoint)
+        #expect(!terminalView.historyScrollView.hasSelection)
         #expect(prompted.isEmpty)
     }
 }
