@@ -890,8 +890,8 @@ struct HarnessCoordinatorBackendTests {
         let existing: [CoordinatorStore.ConversationMessage] = [
             .init(role: .user, text: "Go"),
             .init(role: .assistant, text: "Six mega-swarm prompts sent."),
-            .init(role: .user, text: "Status? [Attached image: shot.png]", hostSessionID: sessionA),
-            .init(role: .assistant, text: "Checking.\n\nAll green.", hostSessionID: sessionA),
+            .init(role: .user, text: "Status? [Attached image: shot.png]", hostSessionID: sessionA, hostEntryIDs: ["e1"]),
+            .init(role: .assistant, text: "Checking.\n\nAll green.", hostSessionID: sessionA, hostEntryIDs: ["e2", "e3"]),
         ]
         // Transcript has 2 separate assistant entries and slightly different user text.
         let syncedFromA: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
@@ -910,32 +910,75 @@ struct HarnessCoordinatorBackendTests {
         #expect(current[0].text == "Go")
         #expect(current[1].text == "Six mega-swarm prompts sent.")
         #expect(current[2].hostSessionID == sessionA)
-        #expect(current[2].hostEntryID == "e1")
+        #expect(current[2].hostEntryIDs == ["e1"])
         #expect(current[3].text == "Checking.")
         #expect(current[4].text == "All green.")
 
-        // 40-turn Host session synced with a bounded 30-entry window keeps older owned turns 1..10.
-        var fortyTurns: [CoordinatorStore.ConversationMessage] = [
-            .init(role: .user, text: "Pre-switch")
-        ]
-        for idx in 1...40 {
-            fortyTurns.append(.init(
-                role: idx.isMultiple(of: 2) ? .assistant : .user,
-                text: "Turn \(idx)",
-                hostSessionID: sessionA,
-                hostEntryID: "t-\(idx)"))
-        }
+        // 40-turn Host session scenarios (all 4 verifier matrix rows):
         let window30: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = (11...40).map { idx in
             (idx.isMultiple(of: 2) ? .assistant : .user, "Turn \(idx)", "t-\(idx)")
         }
-        let afterBoundedSync = CoordinatorStore.replacingHostSessionMessages(
-            in: fortyTurns, for: sessionA, with: window30)
-        #expect(afterBoundedSync.count == 41)
-        #expect(afterBoundedSync[0].text == "Pre-switch")
-        #expect(afterBoundedSync[1].text == "Turn 1")
-        #expect(afterBoundedSync[10].text == "Turn 10")
-        #expect(afterBoundedSync[11].text == "Turn 11")
-        #expect(afterBoundedSync[40].text == "Turn 40")
+        // Row 1: 1-40 all with IDs -> keeps 1-10 + 11-40.
+        let row1: [CoordinatorStore.ConversationMessage] = [.init(role: .user, text: "Pre-switch")] + (1...40).map { idx in
+            .init(role: idx.isMultiple(of: 2) ? .assistant : .user, text: "Turn \(idx)", hostSessionID: sessionA, hostEntryIDs: ["t-\(idx)"])
+        }
+        let mergedRow1 = CoordinatorStore.replacingHostSessionMessages(in: row1, for: sessionA, with: window30)
+        #expect(mergedRow1.count == 41)
+        #expect(mergedRow1[1].text == "Turn 1")
+        #expect(mergedRow1[10].text == "Turn 10")
+        #expect(mergedRow1[40].text == "Turn 40")
+
+        // Row 2: 1-40 from phone with no IDs -> text anchor at Turn 11 keeps 1-10!
+        let row2: [CoordinatorStore.ConversationMessage] = (1...40).map { idx in
+            .init(role: idx.isMultiple(of: 2) ? .assistant : .user, text: "Turn \(idx)", hostSessionID: sessionA)
+        }
+        let mergedRow2 = CoordinatorStore.replacingHostSessionMessages(in: row2, for: sessionA, with: window30)
+        #expect(mergedRow2.count == 40)
+        #expect(mergedRow2[0].text == "Turn 1")
+        #expect(mergedRow2[9].text == "Turn 10")
+        #expect(mergedRow2[39].text == "Turn 40")
+
+        // Row 3: 1-4 with IDs, 5-40 from phone with no IDs -> keeps 1-10!
+        let row3: [CoordinatorStore.ConversationMessage] = (1...40).map { idx in
+            .init(
+                role: idx.isMultiple(of: 2) ? .assistant : .user,
+                text: "Turn \(idx)",
+                hostSessionID: sessionA,
+                hostEntryIDs: idx <= 4 ? ["t-\(idx)"] : [])
+        }
+        let mergedRow3 = CoordinatorStore.replacingHostSessionMessages(in: row3, for: sessionA, with: window30)
+        #expect(mergedRow3.count == 40)
+        #expect(mergedRow3[0].text == "Turn 1")
+        #expect(mergedRow3[4].text == "Turn 5")
+        #expect(mergedRow3[9].text == "Turn 10")
+
+        // Row 4: 1-4 and 30-40 with IDs, window 20-40 -> keeps 1-4 before first overlap at 30!
+        let row4: [CoordinatorStore.ConversationMessage] = ((1...4).map { idx in
+            CoordinatorStore.ConversationMessage(role: idx.isMultiple(of: 2) ? .assistant : .user, text: "Turn \(idx)", hostSessionID: sessionA, hostEntryIDs: ["t-\(idx)"])
+        }) + ((30...40).map { idx in
+            CoordinatorStore.ConversationMessage(role: idx.isMultiple(of: 2) ? .assistant : .user, text: "Turn \(idx)", hostSessionID: sessionA, hostEntryIDs: ["t-\(idx)"])
+        })
+        let window20to40: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = (20...40).map { idx in
+            (idx.isMultiple(of: 2) ? .assistant : .user, "Turn \(idx)", "t-\(idx)")
+        }
+        let mergedRow4 = CoordinatorStore.replacingHostSessionMessages(in: row4, for: sessionA, with: window20to40)
+        #expect(mergedRow4.count == 25)
+        #expect(mergedRow4[0].text == "Turn 1")
+        #expect(mergedRow4[3].text == "Turn 4")
+        #expect(mergedRow4[4].text == "Turn 20")
+        #expect(mergedRow4[24].text == "Turn 40")
+
+        // Clipped oldest entry in a 24 KB sync window keeps the stored full text instead of permanently truncating.
+        let fullStored: [CoordinatorStore.ConversationMessage] = [
+            .init(role: .assistant, text: "Full complete assistant reply with all details.", hostSessionID: sessionA, hostEntryIDs: ["e-full"])
+        ]
+        let clippedIncoming: [(role: CoordinatorStore.ConversationMessage.Role, text: String, entryID: String?)] = [
+            (.assistant, "Full complete", "e-full"),
+            (.user, "Next", "e-next"),
+        ]
+        let afterClip = CoordinatorStore.replacingHostSessionMessages(in: fullStored, for: sessionA, with: clippedIncoming)
+        #expect(afterClip[0].text == "Full complete assistant reply with all details.")
+        #expect(afterClip[1].text == "Next")
 
         // Host -> Direct -> Host preserves interleaved Direct turns even when Host A grows or clips.
         let withDirect = current + [
@@ -951,7 +994,7 @@ struct HarnessCoordinatorBackendTests {
             in: withDirect, for: sessionA, with: clippedAndGrownA)
         #expect(afterHostGrowth.count == 9)
         #expect(afterHostGrowth[0].text == "Go")
-        #expect(afterHostGrowth[2].text == "Status?")
+        #expect(afterHostGrowth[2].text == "Status? [Attached image: shot.png]")
         #expect(afterHostGrowth[4].text == "All green.")
         #expect(afterHostGrowth[6].text == "Desktop reply")
         #expect(afterHostGrowth[7].text == "Quick Direct question")

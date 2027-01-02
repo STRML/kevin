@@ -17,6 +17,9 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     private var primedSessionIDs: Set<ConsoleAgent.ID> = []
     private var activeRunCancelled = false
     private var activePollTask: Task<Void, Never>?
+    /// Entry IDs observed during the most recent `runTurn` so live phone turns
+    /// carry their transcript entry IDs immediately without waiting for a sync.
+    private(set) var lastCompletedTurnEntryIDs: (sessionKey: String, userIDs: [String], assistantIDs: [String])?
     /// Provides prior in-app Coordinator conversation turns and untrusted depth
     /// so switching from Direct Model (or starting a fresh Host session) seeds
     /// the new dedicated session with redacted context on its first turn.
@@ -252,6 +255,10 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
         var lastToolLabel: String?
         var sawTurnActivity = false
         var idleSince: ContinuousClock.Instant?
+        var observedUserEntryIDs: [String] = []
+        var observedAssistantEntryIDs: [String] = []
+        let sessionKey = CoordinatorStore.hostSessionKey(for: sessionID)
+        lastCompletedTurnEntryIDs = nil
         let startInstant = ContinuousClock.now
         let deadline = startInstant + turnTimeout
 
@@ -274,6 +281,8 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
                 current.entries,
                 baselineCount: baselineCount,
                 baselineIDs: baselineEntryIDs)
+            observedUserEntryIDs = newEntries.filter { $0.kind == .user }.map(\.id)
+            observedAssistantEntryIDs = newEntries.filter { $0.kind == .assistant }.map(\.id)
 
             // Surface the most recent running tool call as live activity.
             if let tool = newEntries.last(where: { $0.kind == .tool }),
@@ -338,6 +347,7 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
                 for trailing in splitter.finish() {
                     onSentence(trailing)
                 }
+                lastCompletedTurnEntryIDs = (sessionKey, observedUserEntryIDs, observedAssistantEntryIDs)
                 return .completed(assistantText: emittedAssistantText)
             }
 
@@ -371,6 +381,7 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
             onSentence(trailing)
         }
 
+        lastCompletedTurnEntryIDs = (sessionKey, observedUserEntryIDs, observedAssistantEntryIDs)
         if emittedAssistantText.isEmpty {
             return .completed(
                 assistantText: String(

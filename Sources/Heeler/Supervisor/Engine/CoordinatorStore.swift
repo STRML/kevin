@@ -30,9 +30,10 @@ final class CoordinatorStore {
         /// this message when created in `.hostSession` mode, or `nil` for Direct Model
         /// turns so Host transcript syncs replace only their own session's block.
         var hostSessionID: String?
-        /// Transcript entry ID for synced Host messages so a bounded sync window
-        /// preserves older owned turns instead of dropping them.
-        var hostEntryID: String?
+        /// Transcript entry IDs for Host messages (a combined reply spanning
+        /// tool calls may map to multiple assistant entries) so a bounded sync
+        /// window preserves all older owned turns instead of dropping them.
+        var hostEntryIDs: [String]
 
         init(
             id: UUID = UUID(),
@@ -40,14 +41,14 @@ final class CoordinatorStore {
             text: String,
             isUntrustedToolOutput: Bool = false,
             hostSessionID: String? = nil,
-            hostEntryID: String? = nil
+            hostEntryIDs: [String] = []
         ) {
             self.id = id
             self.role = role
             self.text = text
             self.isUntrustedToolOutput = isUntrustedToolOutput
             self.hostSessionID = hostSessionID
-            self.hostEntryID = hostEntryID
+            self.hostEntryIDs = hostEntryIDs
         }
     }
 
@@ -204,7 +205,7 @@ final class CoordinatorStore {
                 guard let role = ConversationMessage.Role(rawValue: item.role) else { return nil }
                 return ConversationMessage(
                     id: item.id, role: role, text: item.text,
-                    hostSessionID: item.hostSessionID, hostEntryID: item.hostEntryID)
+                    hostSessionID: item.hostSessionID, hostEntryIDs: item.hostEntryIDs ?? [])
             }
             trimMessagesIfNeeded()
         }
@@ -1296,6 +1297,7 @@ final class CoordinatorStore {
         currentTurnSpeaks = false
         messages.removeAll()
         droppedUntrustedDepth = 0
+        turnCounter &+= 1
         memoryStore?.clearConversation()
         liveCaption = ""
         toolActivity = nil
@@ -1581,18 +1583,27 @@ final class CoordinatorStore {
     }
 
     private func backfillHostSessionTagForActiveTurn() {
-        guard let key = currentHostSessionKey else { return }
+        let completed = harnessBackend?.lastCompletedTurnEntryIDs
+        guard let key = completed?.sessionKey ?? currentHostSessionKey else { return }
         if let userID = activeTurnUserMessageID,
-            let idx = messages.lastIndex(where: { $0.id == userID }),
-            messages[idx].hostSessionID == nil
+            let idx = messages.lastIndex(where: { $0.id == userID })
         {
-            messages[idx].hostSessionID = key
+            if messages[idx].hostSessionID == nil {
+                messages[idx].hostSessionID = key
+            }
+            if let ids = completed?.userIDs, !ids.isEmpty {
+                messages[idx].hostEntryIDs = ids
+            }
         }
         if let assistantID = activeAssistantMessageID,
-            let idx = messages.lastIndex(where: { $0.id == assistantID }),
-            messages[idx].hostSessionID == nil
+            let idx = messages.lastIndex(where: { $0.id == assistantID })
         {
-            messages[idx].hostSessionID = key
+            if messages[idx].hostSessionID == nil {
+                messages[idx].hostSessionID = key
+            }
+            if let ids = completed?.assistantIDs, !ids.isEmpty {
+                messages[idx].hostEntryIDs = ids
+            }
         }
     }
 
@@ -1644,7 +1655,7 @@ final class CoordinatorStore {
                 role: message.role.rawValue,
                 text: clean,
                 hostSessionID: message.hostSessionID,
-                hostEntryID: message.hostEntryID)
+                hostEntryIDs: message.hostEntryIDs.isEmpty ? nil : message.hostEntryIDs)
         }
         memoryStore.saveConversation(persisted)
     }
@@ -1920,8 +1931,8 @@ final class CoordinatorStore {
         else { return }
         let updated = Self.replacingHostSessionMessages(
             in: messages, for: result.sessionKey, with: result.messages)
-        let existingPairs = messages.map { ($0.role, $0.text, $0.hostSessionID, $0.hostEntryID) }
-        let updatedPairs = updated.map { ($0.role, $0.text, $0.hostSessionID, $0.hostEntryID) }
+        let existingPairs = messages.map { ($0.role, $0.text, $0.hostSessionID, $0.hostEntryIDs) }
+        let updatedPairs = updated.map { ($0.role, $0.text, $0.hostSessionID, $0.hostEntryIDs) }
         guard existingPairs.count != updatedPairs.count
             || zip(existingPairs, updatedPairs).contains(where: { $0 != $1 })
         else { return }
@@ -1931,44 +1942,67 @@ final class CoordinatorStore {
     }
 
     /// Replaces only the overlapping window of messages owned by `sessionKey` with `synced`,
-    /// keeping older owned messages before the synced window (anchored by `hostEntryID`) as well
-    /// as all pre-switch Direct turns, prior Host sessions, and interleaved Direct turns.
+    /// keeping every owned message before the first overlapping entry (and keeping all owned
+    /// messages when nothing overlaps a bounded tail window), plus preserving full stored text
+    /// when a byte-capped sync clipped a prefix, and keeping all Direct / other-session turns.
     static func replacingHostSessionMessages(
         in existing: [ConversationMessage],
         for sessionKey: String,
         with synced: [(role: ConversationMessage.Role, text: String, entryID: String?)]
     ) -> [ConversationMessage] {
         guard !synced.isEmpty else { return existing }
-        let replacement = synced.map {
-            ConversationMessage(
-                role: $0.role, text: $0.text, hostSessionID: sessionKey, hostEntryID: $0.entryID)
-        }
         guard let firstOwned = existing.firstIndex(where: { $0.hostSessionID == sessionKey }) else {
-            return existing + replacement
+            return existing + synced.map {
+                ConversationMessage(
+                    role: $0.role, text: $0.text, hostSessionID: sessionKey,
+                    hostEntryIDs: $0.entryID.map { [$0] } ?? [])
+            }
         }
+        let owned = existing[firstOwned...].filter { $0.hostSessionID == sessionKey }
         let syncedEntryIDs = Set(synced.compactMap(\.entryID))
-        let keptOlderOwned: [ConversationMessage]
-        if let firstSyncedID = synced.first?.entryID,
-            let anchor = existing.firstIndex(where: {
-                $0.hostSessionID == sessionKey && $0.hostEntryID == firstSyncedID
-            })
-        {
-            keptOlderOwned = existing[firstOwned..<anchor].filter {
-                $0.hostSessionID == sessionKey && ($0.hostEntryID.map { !syncedEntryIDs.contains($0) } ?? false)
+
+        // Preserve full stored text when the byte cap clipped an existing entry's text to a prefix.
+        var storedTextByEntryID: [String: String] = [:]
+        for msg in owned where msg.hostEntryIDs.count == 1 {
+            if let entryID = msg.hostEntryIDs.first {
+                storedTextByEntryID[entryID] = msg.text
             }
-        } else {
-            // If we already have ID-tagged owned turns and none of the incoming window's
-            // IDs match them, the incoming window is strictly newer than the stored ones.
-            let priorOwned = existing[firstOwned...].filter { $0.hostSessionID == sessionKey }
-            let hasTaggedPrior = priorOwned.contains { $0.hostEntryID != nil }
-            let hasAnyOverlap = priorOwned.contains { msg in
-                msg.hostEntryID.map { syncedEntryIDs.contains($0) } ?? false
-            }
-            if hasTaggedPrior && !hasAnyOverlap && !syncedEntryIDs.isEmpty {
-                keptOlderOwned = priorOwned.filter { $0.hostEntryID != nil }
+        }
+        let replacement: [ConversationMessage] = synced.map { item in
+            let text: String
+            if let entryID = item.entryID,
+                let stored = storedTextByEntryID[entryID],
+                stored.count > item.text.count,
+                stored.hasPrefix(item.text)
+            {
+                text = stored
             } else {
-                keptOlderOwned = []
+                text = item.text
             }
+            return ConversationMessage(
+                role: item.role, text: text, hostSessionID: sessionKey,
+                hostEntryIDs: item.entryID.map { [$0] } ?? [])
+        }
+
+        let keptOlderOwned: [ConversationMessage]
+        if let firstOverlap = owned.firstIndex(where: { msg in
+            !msg.hostEntryIDs.isEmpty && msg.hostEntryIDs.contains(where: { syncedEntryIDs.contains($0) })
+        }) {
+            keptOlderOwned = Array(owned[..<firstOverlap])
+        } else if let exactTextAnchor = owned.firstIndex(where: { msg in
+            msg.role == synced[0].role && msg.text == synced[0].text
+        }) {
+            keptOlderOwned = Array(owned[..<exactTextAnchor])
+        } else if synced[0].text.count >= 24, let prefixAnchor = owned.firstIndex(where: { msg in
+            msg.role == synced[0].role
+                && msg.text.count >= 24
+                && (msg.text.hasPrefix(synced[0].text) || synced[0].text.hasPrefix(msg.text))
+        }) {
+            keptOlderOwned = Array(owned[..<prefixAnchor])
+        } else {
+            // Nothing in the bounded incoming window overlaps stored owned messages
+            // (e.g. session advanced past the 30-entry window on desktop): keep them all.
+            keptOlderOwned = owned
         }
         let before = existing[..<firstOwned].filter { $0.hostSessionID != sessionKey }
         let after = existing[firstOwned...].filter { $0.hostSessionID != sessionKey }
