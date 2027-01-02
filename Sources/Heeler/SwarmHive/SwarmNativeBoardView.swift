@@ -127,6 +127,17 @@ struct SwarmNativeBoardView: View {
             guard !Task.isCancelled else { return }
             if highlightedID == id { highlightedID = nil }
         }
+        .navigationDestination(for: SwarmPostID.self) { postID in
+            SwarmPostDetailReader(
+                scopeID: scopeID,
+                posts: store.board.posts,
+                allKnownIDs: store.board.knownIDs,
+                boardModel: boardModel,
+                initialID: postID,
+                defaultChannel: nil,
+                accessibilityPrefix: "swarms.board.post.detail",
+                bodyProvider: { store.board.fullBody(for: $0) })
+        }
     }
 
     private var olderPostsBar: some View {
@@ -149,7 +160,7 @@ struct SwarmNativeBoardView: View {
                 } else {
                     Image(systemName: "arrow.up.circle")
                         .accessibilityHidden(true)
-                    Text("Load older posts (up to \(min(store.tailLimit + SwarmHiveStore.tailExpansionStep, SwarmHiveStore.maxTailLimit)))")
+                    Text("Load older posts (up to \(min(max(store.tailLimit, store.board.posts.count) + SwarmHiveStore.tailExpansionStep, SwarmHiveStore.maxTailLimit)))")
                 }
             }
             .font(.caption.weight(.semibold))
@@ -252,14 +263,18 @@ struct SwarmNativeBoardView: View {
             await store.refreshBoard()
             return
         }
-        async let roster: Void = loadRosterIfNeeded()
+        async let roster: Void = keepRosterFresh()
         async let watch: Void = store.watchPosts()
         _ = await (roster, watch)
     }
 
-    private func loadRosterIfNeeded() async {
-        if store.hive == nil {
-            await store.refresh()
+    private func keepRosterFresh() async {
+        var interval = SwarmHiveStore.rosterMinInterval
+        while !Task.isCancelled {
+            let changed = await store.refreshRoster()
+            guard !Task.isCancelled else { return }
+            interval = SwarmHiveStore.nextRosterInterval(after: interval, changed: changed)
+            try? await Task.sleep(for: interval)
         }
     }
 }

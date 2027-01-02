@@ -57,7 +57,6 @@ struct ChatSearchTests {
         #expect(result.matches[6].field == .plan)
         #expect(result.matches[7].field == .notice)
 
-        // Verify exact match ordering and per-row matchIndex.
         let row2Matches = result.matches(in: .entry(ChatEntryID("2")))
         #expect(row2Matches.map(\.matchIndex) == [0, 1, 2])
     }
@@ -157,8 +156,6 @@ struct ChatSearchTests {
         #expect(result.matches.count == 10)
         #expect(ms < 250, "searching 5,000 rows took \(ms) ms")
     }
-
-    // MARK: - Cross-Transcript On-Demand Search & G2 Privacy Invariant
 
     @Test func crossTranscriptSearchReadsCacheAndDeltasResolvesTerminalIDAndWritesNoExtraFiles() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -260,6 +257,56 @@ struct ChatSearchTests {
         let jsonData = Data(#"{"text":"path \/var\/empty\/file.swift"}"#.utf8)
         #expect(ChatFindEngine.mayContainASCII(query: "/var/empty", in: jsonData))
         #expect(!ChatFindEngine.mayContainASCII(query: "definitelymissing", in: jsonData))
+
+        // Diacritics (non-ASCII UTF-8 and \uXXXX escapes) must never be rejected by ASCII prefilter.
+        let cafeUTF8 = Data(#"{"text":"café"}"#.utf8)
+        #expect(ChatFindEngine.mayContainASCII(query: "CAFE", in: cafeUTF8))
+        let cafeEscaped = Data(#"{"text":"caf\u00e9"}"#.utf8)
+        #expect(ChatFindEngine.mayContainASCII(query: "CAFE", in: cafeEscaped))
+    }
+
+    @Test func crossTranscriptSearchMatchesDiacriticsInBaseAndDeltaAndReturnsNewestHits() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "heeler-search-diacritic-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let hostID = UUID()
+        let cache = FileChatTranscriptCache(root: root, knownHosts: InMemoryKnownHostsStore())
+        let key = ChatCacheKey(hostID: hostID, herdrSession: "", program: .claude, conversationID: "00000000-0000-4000-8000-0000000000dd")
+        let baseEntries = [
+            makeEntry("d1", offset: 10, .user(ChatUserMessage(text: "visiting the café today"))),
+            makeEntry("d2", offset: 20, .user(ChatUserMessage(text: "RepeatHit 20"))),
+            makeEntry("d3", offset: 30, .user(ChatUserMessage(text: "RepeatHit 30"))),
+            makeEntry("d4", offset: 40, .user(ChatUserMessage(text: "RepeatHit 40"))),
+            makeEntry("d5", offset: 50, .user(ChatUserMessage(text: "RepeatHit 50"))),
+            makeEntry("d6", offset: 60, .user(ChatUserMessage(text: "RepeatHit 60"))),
+        ]
+        var doc = ChatCacheDocument(
+            key: key, adapterRevision: 1, transcriptPath: "/var/empty/d.jsonl", head: Data("d".utf8),
+            coverageStart: 0, coverageEnd: 100, reachedStart: true, title: "Diacritic Room",
+            entries: baseEntries, savedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        await cache.save(doc)
+
+        doc.entries.append(makeEntry("d7", offset: 70, .assistant(ChatAssistantMessage(text: "updated résumé"))))
+        doc.entries.append(makeEntry("d8", offset: 80, .assistant(ChatAssistantMessage(text: "RepeatHit 80"))))
+        doc.entries.append(makeEntry("d9", offset: 90, .assistant(ChatAssistantMessage(text: "RepeatHit 90"))))
+        doc.coverageEnd = 200
+        doc.savedAt = Date(timeIntervalSince1970: 1_700_000_100)
+        await cache.save(doc)
+
+        let service = CrossTranscriptSearchService(cacheRoot: root)
+
+        let cafe = await service.search(query: "CAFE")
+        #expect(cafe.hits.count == 1)
+        #expect(cafe.hits.first?.entryOffset == 10)
+
+        let resume = await service.search(query: "RESUME")
+        #expect(resume.hits.count == 1)
+        #expect(resume.hits.first?.entryOffset == 70)
+
+        let newest = await service.search(query: "RepeatHit", maxHitsPerConversation: 5)
+        #expect(newest.isTruncated, "7 matching entries capped at 5 must report isTruncated")
+        #expect(newest.hits.map(\.entryOffset) == [90, 80, 60, 50, 40])
     }
 
     @Test func crossTranscriptSearchIgnoresStaleAndPartiallyMalformedSidecars() async throws {

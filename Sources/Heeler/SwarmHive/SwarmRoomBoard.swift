@@ -5,10 +5,15 @@ import Foundation
 /// overlapping read is the normal case and merging is idempotent.
 struct SwarmRoomBoard: Equatable, Sendable {
     static let defaultCap = 500
+    static let fullBodyLimit = 64 * 1_024
+    static let fullBodyTotalBudget = 4 * 1_024 * 1_024
 
     let cap: Int
     private(set) var posts: [SwarmPost] = []
     private(set) var knownIDs: Set<SwarmPostID> = []
+    /// Bounded full bodies (up to 64 KB each, 4 MB total) for posts whose body
+    /// exceeded `SwarmPost.previewLimit`, so the detail reader and Copy Post show full text.
+    private(set) var fullBodies: [SwarmPostID: String] = [:]
 
     var isEmpty: Bool { posts.isEmpty }
 
@@ -16,19 +21,37 @@ struct SwarmRoomBoard: Equatable, Sendable {
         self.cap = cap
     }
 
+    func fullBody(for post: SwarmPost) -> String {
+        fullBodies[post.id] ?? post.text
+    }
+
     mutating func merge(_ messages: [SwarmRoomMessage]) {
         var known = knownIDs
         var merged = posts
+        var bodies = fullBodies
         var addedAny = false
         for message in messages {
             let post = SwarmPost(message)
             guard known.insert(post.id).inserted else { continue }
             merged.append(post)
+            if message.body.utf8.count > SwarmPost.previewLimit {
+                bodies[post.id] = SwarmPost.truncated(message.body, limit: Self.fullBodyLimit)
+            }
             addedAny = true
         }
         guard addedAny else { return }
         posts = merged.map { (StreamKey($0.id), $0) }.sorted { $0.0 < $1.0 }.suffix(cap).map(\.1)
         knownIDs = Set(posts.map(\.id))
+        var keptBodies: [SwarmPostID: String] = [:]
+        var usedBytes = 0
+        for post in posts.reversed() {
+            guard let body = bodies[post.id] else { continue }
+            let size = body.utf8.count
+            guard usedBytes + size <= Self.fullBodyTotalBudget else { break }
+            keptBodies[post.id] = body
+            usedBytes += size
+        }
+        fullBodies = keptBodies
     }
 }
 
@@ -134,9 +157,13 @@ extension SwarmPost {
     static let previewLimit = 2_000
 
     fileprivate static func preview(of body: String) -> String {
-        guard body.utf8.count > previewLimit else { return body }
+        truncated(body, limit: previewLimit)
+    }
+
+    fileprivate static func truncated(_ body: String, limit: Int) -> String {
+        guard body.utf8.count > limit else { return body }
         let ellipsis: Unicode.Scalar = "…"
-        let budget = previewLimit - UTF8.width(ellipsis)
+        let budget = limit - UTF8.width(ellipsis)
         var kept = String.UnicodeScalarView()
         var used = 0
         for scalar in body.unicodeScalars {

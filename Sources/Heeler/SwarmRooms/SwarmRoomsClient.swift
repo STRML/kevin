@@ -489,6 +489,12 @@ struct SwarmRoomsClient: Sendable {
         }
     }
 
+    /// Whether `id` is a single safe recipient identifier (no commas, spaces, or shell characters).
+    static func isSingleRecipientID(_ id: String) -> Bool {
+        let stripped = id.first == "@" ? id.dropFirst() : id[...]
+        return isID(stripped)
+    }
+
     private static func isRoom(_ id: String) -> Bool {
         id != "." && id != ".." && isID(id[...])
     }

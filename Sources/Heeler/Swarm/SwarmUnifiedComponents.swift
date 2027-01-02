@@ -2,8 +2,6 @@ import Observation
 import SwiftUI
 import UIKit
 
-// MARK: - Unified Post Model
-
 struct SwarmUnifiedBoardRow: Sendable, Equatable {
     let post: SwarmPost
     let citedIDs: [SwarmPostID]
@@ -54,13 +52,13 @@ final class SwarmBoardListModel {
         }
     }
 
-    func ensureBlocks(scopeID: String, posts: [SwarmPost]) {
+    func ensureBlocks(scopeID: String, items: [(id: SwarmPostID, text: String)]) {
         if trackedScopeID != scopeID {
             reset()
             trackedScopeID = scopeID
             blockCache.setScope(scopeID)
         }
-        blockCache.enqueue(posts.map { (id: $0.id, parserKey: $0.id.accessibilityKey, source: $0.text) })
+        blockCache.enqueue(items.map { (id: $0.id, parserKey: $0.id.accessibilityKey, source: $0.text) })
     }
 
     func parsedBlocks(for id: SwarmPostID, text: String) -> [ChatMarkdownBlock]? {
@@ -474,6 +472,7 @@ struct SwarmPostDetailReader: View {
     let initialID: SwarmPostID
     var defaultChannel: String? = "main"
     var accessibilityPrefix = "swarms.board.post.detail"
+    var bodyProvider: (SwarmPost) -> String = { $0.text }
 
     @State private var currentID: SwarmPostID
     @State private var copyCount = 0
@@ -485,7 +484,8 @@ struct SwarmPostDetailReader: View {
         boardModel: SwarmBoardListModel,
         initialID: SwarmPostID,
         defaultChannel: String? = "main",
-        accessibilityPrefix: String = "swarms.board.post.detail"
+        accessibilityPrefix: String = "swarms.board.post.detail",
+        bodyProvider: @escaping (SwarmPost) -> String = { $0.text }
     ) {
         self.scopeID = scopeID
         self.posts = posts
@@ -494,6 +494,7 @@ struct SwarmPostDetailReader: View {
         self.initialID = initialID
         self.defaultChannel = defaultChannel
         self.accessibilityPrefix = accessibilityPrefix
+        self.bodyProvider = bodyProvider
         _currentID = State(initialValue: initialID)
     }
 
@@ -508,7 +509,8 @@ struct SwarmPostDetailReader: View {
         Group {
             if let post {
                 let cited = post.resolvedCitations(in: allKnownIDs)
-                let blocks = boardModel.parsedBlocks(for: post.id, text: post.text)
+                let fullText = bodyProvider(post)
+                let blocks = boardModel.parsedBlocks(for: post.id, text: fullText)
 
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -517,13 +519,13 @@ struct SwarmPostDetailReader: View {
                                 .frame(height: 0)
                                 .id("post-top")
 
-                            metadataCard(post: post, citedIDs: cited)
+                            metadataCard(post: post, fullText: fullText, citedIDs: cited)
 
                             Group {
                                 if let blocks {
                                     ChatMarkdownView(blocks: blocks)
                                 } else {
-                                    Text(verbatim: post.text)
+                                    Text(verbatim: fullText)
                                         .font(.body)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -549,7 +551,7 @@ struct SwarmPostDetailReader: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
-                            UIPasteboard.general.string = post.text
+                            UIPasteboard.general.string = fullText
                             copyCount &+= 1
                         } label: {
                             Image(systemName: copyCount != 0 ? "checkmark" : "doc.on.doc")
@@ -576,13 +578,13 @@ struct SwarmPostDetailReader: View {
             copyCount = 0
         }
         .task(id: "\(scopeID)|\(currentID.accessibilityKey)|\(posts.count)") {
-            let targets = [post, previousPost, nextPost].compactMap(\.self)
+            let targets = [post, previousPost, nextPost].compactMap(\.self).map { ($0.id, bodyProvider($0)) }
             guard !targets.isEmpty else { return }
-            boardModel.ensureBlocks(scopeID: scopeID, posts: targets)
+            boardModel.ensureBlocks(scopeID: scopeID, items: targets)
         }
     }
 
-    private func metadataCard(post: SwarmPost, citedIDs: [SwarmPostID]) -> some View {
+    private func metadataCard(post: SwarmPost, fullText: String, citedIDs: [SwarmPostID]) -> some View {
         let routeParts: [String] = {
             var parts: [String] = []
             if let recipient = post.recipients {
@@ -629,8 +631,9 @@ struct SwarmPostDetailReader: View {
                         if let clock = post.time {
                             parts.append(clock)
                         }
-                        if post.lineCount > 0 {
-                            parts.append(String(localized: "\(post.lineCount) lines"))
+                        let totalLines = fullText.isEmpty ? 0 : fullText.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
+                        if totalLines > 0 {
+                            parts.append(String(localized: "\(totalLines) lines"))
                         }
                         return parts
                     }()

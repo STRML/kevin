@@ -189,6 +189,124 @@ struct SwarmRoomBoardTests {
         #expect(!SwarmRoomComposerBar.isRecipientAvailable("worker", in: ["all"]), "dropped member must not implicitly fall back to @all")
     }
 
+    @Test func longPostKeepsPreviewCappedButSuppliesFullBodyUpTo64KBToReader() {
+        let padding = String(repeating: "Line of verdict detail.\n", count: 199)
+        let suffix = "FINAL-LINE-MARKER"
+        let rawBody = padding + suffix
+        #expect(rawBody.utf8.count > 4_500)
+
+        var board = SwarmRoomBoard()
+        board.merge([SwarmRoomMessage(id: "1798848300000-0", sender: "notify", recipients: "coordinator", body: rawBody)])
+        let post = board.posts[0]
+        #expect(post.text.utf8.count <= SwarmPost.previewLimit)
+        #expect(!post.text.contains(suffix))
+        let full = board.fullBody(for: post)
+        #expect(full == rawBody)
+        #expect(full.contains(suffix))
+
+        let hugeBody = String(repeating: "x", count: 100_000)
+        board.merge([SwarmRoomMessage(id: "1798848301000-0", sender: "notify", recipients: "coordinator", body: hugeBody)])
+        #expect(board.fullBody(for: board.posts[1]).utf8.count <= SwarmRoomBoard.fullBodyLimit)
+    }
+
+    @MainActor
+    @Test func loadOlderPostsGrowsPastLiveIncomingPosts() async {
+        let allMessages = (0..<520).map { index in
+            SwarmRoomMessage(
+                id: "\(1_798_848_000_000 + index * 1_000)-0",
+                sender: "worker",
+                recipients: "all",
+                body: "post-\(index)")
+        }
+        let rig = LiveHistoryRig(all: allMessages)
+        let store = SwarmHiveStore(source: .live(room: "alpha"), client: { rig.client })
+
+        // Room of 520: open at newest 100 (indices 420..<520), then 120 earlier-live messages arrive.
+        rig.setRange(420..<520)
+        await store.refreshBoard()
+        #expect(store.board.posts.count == 100)
+        #expect(store.canLoadOlderPosts)
+
+        store.applyLiveMessages(Array(allMessages[300..<420]))
+        #expect(store.board.posts.count == 220)
+        #expect(store.tailLimit == 100)
+
+        // One loadOlderPosts must grow from max(100, 220) -> 320, reaching indices 200..<520.
+        rig.setDynamicTail(true)
+        let added = await store.loadOlderPosts()
+        #expect(rig.lastRequestedCount == 320)
+        #expect(added == 100)
+        #expect(store.board.posts.count == 320)
+        #expect(store.canLoadOlderPosts)
+    }
+
+    @Test func streamPostDisplayLabelsStayDistinctAcrossConsecutiveMilliseconds() {
+        let labels = (0..<220).map { i in
+            SwarmPostID.stream("\(1_798_848_000_000 + i * 1_000)-0").displayLabel
+        }
+        #expect(Set(labels).count == 220)
+        #expect(SwarmPostID.stream("1798848302826-1").displayLabel == "#302826-1")
+        #expect(SwarmPostID.stream("5-0").displayLabel == "#5-0")
+    }
+
+    @MainActor
+    @Test func availableRecipientsFiltersOutCommaAndUnsafeIDs() async {
+        let rosterJSON = #"[{"agent":"coordinator","present":true,"state":"working","role":"coordinator"},{"agent":"alice,bob","present":true,"state":"working"},{"agent":"bad id","present":true,"state":"working"},{"agent":"worker","present":true,"state":"working"}]"#
+        let rig = RosterRig(stdout: rosterJSON)
+        let store = SwarmHiveStore(source: .live(room: "alpha"), client: { rig.client })
+        await store.refreshRoster()
+        #expect(store.availableRecipients == ["all", "coordinator", "worker"])
+    }
+
+    private final class LiveHistoryRig: Sendable {
+        let all: [SwarmRoomMessage]
+        private struct State: Sendable {
+            var fixedRange: Range<Int> = 0..<0
+            var dynamicTail = false
+            var lastCount = 0
+        }
+        private let state = Mutex(State())
+        init(all: [SwarmRoomMessage]) { self.all = all }
+        func setRange(_ range: Range<Int>) { state.withLock { $0.fixedRange = range } }
+        func setDynamicTail(_ value: Bool) { state.withLock { $0.dynamicTail = value } }
+        var lastRequestedCount: Int { state.withLock { $0.lastCount } }
+        var client: SwarmRoomsClient {
+            SwarmRoomsClient(
+                execute: { command, _, _ in
+                    let requested = Self.parseCount(from: command)
+                    let slice = self.state.withLock { s -> ArraySlice<SwarmRoomMessage> in
+                        s.lastCount = requested
+                        if s.dynamicTail {
+                            return self.all.suffix(requested)
+                        }
+                        return self.all[s.fixedRange]
+                    }
+                    let lines = slice.map { msg -> String in
+                        #"{"id":"\#(msg.id)","from":"\#(msg.sender)","to":"\#(msg.recipients)","body":"\#(msg.body)"}"#
+                    }.joined(separator: "\n")
+                    return SSHExecResult(stdout: Data(lines.utf8), stderr: Data(), exitStatus: 0, reachedEOF: true)
+                },
+                openWatch: { _ in throw SwarmRoomsError.notStarted })
+        }
+        private static func parseCount(from command: String) -> Int {
+            guard let range = command.range(of: "-n ") else { return 100 }
+            let digits = command[range.upperBound...].prefix { $0.isNumber }
+            return Int(digits) ?? 100
+        }
+    }
+
+    private final class RosterRig: Sendable {
+        let stdout: String
+        init(stdout: String) { self.stdout = stdout }
+        var client: SwarmRoomsClient {
+            SwarmRoomsClient(
+                execute: { _, _, _ in
+                    SSHExecResult(stdout: Data(self.stdout.utf8), stderr: Data(), exitStatus: 0, reachedEOF: true)
+                },
+                openWatch: { _ in throw SwarmRoomsError.notStarted })
+        }
+    }
+
     private final class ExpansionRig: Sendable {
         let initial: String
         let expanded: String

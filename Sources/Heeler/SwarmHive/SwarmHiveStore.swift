@@ -45,18 +45,18 @@ final class SwarmHiveStore {
     private(set) var mayHaveMoreOlderPosts = false
 
     var canLoadOlderPosts: Bool {
-        mayHaveMoreOlderPosts && tailLimit < Self.maxTailLimit && !isLoadingOlderPosts
+        mayHaveMoreOlderPosts && max(tailLimit, board.posts.count) < Self.maxTailLimit && !isLoadingOlderPosts
     }
 
-    /// Broadcast target plus every known roster member, coordinator first, sorted stably.
+    /// Broadcast target plus every known valid single-recipient roster member, coordinator first, sorted stably.
     var availableRecipients: [String] {
         var names = ["all"]
         var seen: Set<String> = ["all"]
-        if let queen = hive?.queen, seen.insert(queen.id).inserted {
+        if let queen = hive?.queen, SwarmRoomsClient.isSingleRecipientID(queen.id), seen.insert(queen.id).inserted {
             names.append(queen.id)
         }
         for bee in (hive?.bees ?? []).sorted(by: { ($0.status == .gone ? 1 : 0, $0.id) < ($1.status == .gone ? 1 : 0, $1.id) })
-        where seen.insert(bee.id).inserted {
+        where SwarmRoomsClient.isSingleRecipientID(bee.id) && seen.insert(bee.id).inserted {
             names.append(bee.id)
         }
         return names
@@ -160,13 +160,15 @@ final class SwarmHiveStore {
         }
     }
 
-    /// Raises the bounded `-n` window toward `maxTailLimit` (500), re-reading and idempotently deduplicating posts.
+    /// Raises the bounded `-n` window toward `maxTailLimit` (500), growing from
+    /// `max(tailLimit, board.posts.count)` so live incoming posts never starve pagination.
     /// Returns the number of newly added older posts.
     @discardableResult
     func loadOlderPosts() async -> Int {
         guard canLoadOlderPosts else { return 0 }
         let previousLimit = tailLimit
-        let nextLimit = min(previousLimit + Self.tailExpansionStep, Self.maxTailLimit)
+        let baseLimit = max(tailLimit, board.posts.count)
+        let nextLimit = min(baseLimit + Self.tailExpansionStep, Self.maxTailLimit)
         isLoadingOlderPosts = true
         tailLimit = nextLimit
         defer { isLoadingOlderPosts = false }
@@ -189,7 +191,7 @@ final class SwarmHiveStore {
             _ = mergeIntoBoard(posts)
             if !hasLoadedPosts { hasLoadedPosts = true }
             let added = max(0, board.posts.count - countBefore)
-            mayHaveMoreOlderPosts = posts.count >= nextLimit && nextLimit < Self.maxTailLimit && added > 0
+            mayHaveMoreOlderPosts = posts.count >= nextLimit && nextLimit < Self.maxTailLimit
             return added
         }
     }

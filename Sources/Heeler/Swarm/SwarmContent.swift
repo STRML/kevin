@@ -8,13 +8,18 @@ enum SwarmPostID: Hashable, Sendable {
 
     var displayLabel: String {
         switch self {
-        case .seq(let seq): "#\(seq)"
+        case .seq(let seq):
+            return "#\(seq)"
         case .stream(let id):
             if let dash = id.firstIndex(of: "-") {
-                "#\(id[id.index(after: dash)...])"
-            } else {
-                "#\(id)"
+                let ms = id[..<dash]
+                let seq = id[id.index(after: dash)...]
+                if ms.count >= 10 {
+                    let tail = ms.suffix(6)
+                    return seq == "0" ? "#\(tail)" : "#\(tail)-\(seq)"
+                }
             }
+            return "#\(id)"
         }
     }
 
@@ -78,7 +83,6 @@ enum SwarmPostFilter: Equatable, Hashable, Sendable {
     static func options(
         posts: [SwarmPost],
         memberOrder: [String] = [],
-        channelOrder: [(name: String, isArchived: Bool)] = [],
         includesCountsOnLoaded: Bool = false
     ) -> [Option] {
         var result: [Option] = [
@@ -90,27 +94,13 @@ enum SwarmPostFilter: Equatable, Hashable, Sendable {
         ]
 
         var seenChannels: Set<String> = []
-        if !channelOrder.isEmpty {
-            for channel in channelOrder where seenChannels.insert(channel.name).inserted {
-                result.append(
-                    Option(
-                        filter: .channel(channel.name),
-                        label: "#\(channel.name)",
-                        count: nil,
-                        kind: channel.isArchived ? .archivedChannel : .neutral))
-            }
-        } else {
-            var postChannels: [String] = []
-            for post in posts {
-                guard let channel = post.channel, !channel.isEmpty, seenChannels.insert(channel).inserted else { continue }
-                postChannels.append(channel)
-            }
-            if postChannels.count >= 1 {
-                for channel in postChannels.sorted() {
-                    result.append(
-                        Option(filter: .channel(channel), label: "#\(channel)", count: nil, kind: .neutral))
-                }
-            }
+        var postChannels: [String] = []
+        for post in posts {
+            guard let channel = post.channel, !channel.isEmpty, seenChannels.insert(channel).inserted else { continue }
+            postChannels.append(channel)
+        }
+        for channel in postChannels.sorted() {
+            result.append(Option(filter: .channel(channel), label: "#\(channel)", count: nil, kind: .neutral))
         }
 
         var doneCount = 0

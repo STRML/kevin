@@ -193,10 +193,14 @@ actor CrossTranscriptSearchService {
                     Self.applyDeltaLines(deltaData, to: &document, decoder: decoder)
                 }
 
+                // Scan newest entries first so long conversations return their newest hits.
                 let found = ChatFindEngine.search(
                     query: trimmed,
-                    in: document.entries,
+                    in: Array(document.entries.reversed()),
                     maxMatches: maxHitsPerConversation)
+                if found.isTruncated {
+                    isTruncated = true
+                }
 
                 var convHits = 0
                 let resolvedTerminalID =
@@ -208,7 +212,7 @@ actor CrossTranscriptSearchService {
                     document.entries.map { ($0.id, $0.sourceOffset) },
                     uniquingKeysWith: { first, _ in first })
 
-                for match in found.matches.reversed() {
+                for match in found.matches {
                     guard convHits < maxHitsPerConversation else { break }
                     let entryID = match.entryID ?? ChatEntryID("")
                     let offset = match.entryID.flatMap { offsetByEntryID[$0] } ?? 0

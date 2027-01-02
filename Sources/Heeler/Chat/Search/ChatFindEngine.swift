@@ -155,16 +155,22 @@ enum ChatFindEngine {
 
     /// Fast raw-byte ASCII case-insensitive substring check used by
     /// `CrossTranscriptSearchService` to skip non-matching cached JSON files
-    /// before invoking `JSONDecoder`. Returns `true` whenever a query contains
-    /// characters that JSON might escape (`"`, `\`, `/`, control bytes, non-ASCII).
+    /// before invoking `JSONDecoder`. Bypasses rejection whenever the query
+    /// contains non-safe ASCII bytes or the payload contains any non-ASCII byte
+    /// (`>= 0x80`) or `\u` JSON escape, preserving diacritic-insensitive matches.
     static func mayContainASCII(query: String, in rawData: Data) -> Bool {
         let utf8 = query.utf8
         guard !utf8.isEmpty, utf8.allSatisfy(isSafeJSONPrefilterByte) else { return true }
         let needle = utf8.map(asciiLower)
         return rawData.withUnsafeBytes { buffer in
             guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
-            let count = buffer.count
-            return containsLowercasedASCII(needle: needle, in: UnsafeBufferPointer(start: base, count: count))
+            let haystack = UnsafeBufferPointer(start: base, count: buffer.count)
+            for i in 0..<haystack.count {
+                let byte = haystack[i]
+                if byte >= 0x80 { return true }
+                if byte == 0x5C, i + 1 < haystack.count, haystack[i + 1] == 0x75 { return true }
+            }
+            return findLowercasedASCII(needle: needle, in: haystack, from: 0) != nil
         }
     }
 
@@ -195,13 +201,17 @@ enum ChatFindEngine {
         }
     }
 
-    private static func containsLowercasedASCII(needle: [UInt8], in haystack: UnsafeBufferPointer<UInt8>) -> Bool {
+    private static func findLowercasedASCII(
+        needle: [UInt8],
+        in haystack: UnsafeBufferPointer<UInt8>,
+        from start: Int
+    ) -> Int? {
         let nCount = needle.count
         let hCount = haystack.count
-        guard nCount > 0, hCount >= nCount else { return false }
+        guard nCount > 0, start >= 0, hCount - start >= nCount else { return nil }
         let first = needle[0]
         let limit = hCount - nCount
-        var i = 0
+        var i = start
         while i <= limit {
             if asciiLower(haystack[i]) == first {
                 var matched = true
@@ -213,11 +223,11 @@ enum ChatFindEngine {
                     }
                     j += 1
                 }
-                if matched { return true }
+                if matched { return i }
             }
             i += 1
         }
-        return false
+        return nil
     }
 
     private static func scan(
@@ -305,33 +315,14 @@ enum ChatFindEngine {
         let remainingBudget = maxMatches - matches.count
         var copy = text
         copy.withUTF8 { buffer in
-            let hCount = buffer.count
-            guard hCount >= nCount else { return }
-            let first = needle[0]
-            let limit = hCount - nCount
-            var i = 0
-            while i <= limit {
-                if asciiLower(buffer[i]) == first {
-                    var matched = true
-                    var j = 1
-                    while j < nCount {
-                        if asciiLower(buffer[i + j]) != needle[j] {
-                            matched = false
-                            break
-                        }
-                        j += 1
-                    }
-                    if matched {
-                        if offsets.count >= remainingBudget {
-                            foundOverflow = true
-                            return
-                        }
-                        offsets.append(i)
-                        i += nCount
-                        continue
-                    }
+            var cursor = 0
+            while let hit = findLowercasedASCII(needle: needle, in: buffer, from: cursor) {
+                if offsets.count >= remainingBudget {
+                    foundOverflow = true
+                    return
                 }
-                i += 1
+                offsets.append(hit)
+                cursor = hit + nCount
             }
         }
         guard !offsets.isEmpty else {

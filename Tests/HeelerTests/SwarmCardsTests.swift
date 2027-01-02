@@ -274,7 +274,8 @@ struct SwarmCardsTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: true, onOpenPost: { _ in }))
+        let hosting = UIHostingController(
+            rootView: NavigationStack { SwarmNativeBoardView(store: store, isActive: true, onOpenPost: { _ in }) })
         window.rootViewController = hosting
         window.makeKeyAndVisible()
         defer { window.isHidden = true }

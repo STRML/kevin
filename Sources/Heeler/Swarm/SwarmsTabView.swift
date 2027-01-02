@@ -19,7 +19,6 @@ struct SwarmsTabView<TabMenu: View>: View {
     @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
     @State private var keyboard = SwarmBoardKeyboard()
     @State private var boardNavigationPath: [SwarmPostID] = []
-    @State private var detailBoardModel = SwarmBoardListModel()
 
     init(
         console: ConsoleStore,
@@ -124,30 +123,14 @@ struct SwarmsTabView<TabMenu: View>: View {
                             SwarmBoardScreen(
                                 session: session, terminal: terminal, themeAppearance: themeAppearance, keyboard: keyboard)
                                 .id(session.surfaceID)
+                                // The terminal board's `TerminalKeyboardInset` owns keyboard avoidance.
+                                .ignoresSafeArea(.keyboard, edges: .bottom)
                         } else {
                             Color.clear.overlay { ProgressView() }
                         }
                     }
                     .background(Color(uiColor: .systemGroupedBackground))
                     .toolbar(.hidden, for: .navigationBar)
-                    .navigationDestination(for: SwarmPostID.self) { postID in
-                        if let hive = store.hiveStore(for: hostID, source: source) {
-                            let scopeID: String = {
-                                switch source {
-                                case .live(let room): "live:\(room)"
-                                case .archived(let id): "archived:\(id)"
-                                }
-                            }()
-                            SwarmPostDetailReader(
-                                scopeID: scopeID,
-                                posts: hive.board.posts,
-                                allKnownIDs: hive.board.knownIDs,
-                                boardModel: detailBoardModel,
-                                initialID: postID,
-                                defaultChannel: nil,
-                                accessibilityPrefix: "swarms.board.post.detail")
-                        }
-                    }
                 }
             } else if !store.visibleHosts.isEmpty {
                 NavigationStack {
@@ -209,9 +192,6 @@ struct SwarmsTabView<TabMenu: View>: View {
                 }
             }
         }
-        // The board's `TerminalKeyboardInset` owns keyboard avoidance, as on every other terminal. On the Duo outer
-        // screen in landscape (466 pt tall) the keyboard shifted this tab 20 pt up, and Back sat at the screen's edge.
-        .ignoresSafeArea(.keyboard, edges: .bottom)
         .toolbarVisibility(movesConsoleTabsForTyping || hidesTabBar ? .hidden : .automatic, for: .tabBar)
         // An open room's board runs from then on, and starts again on a Host's new connection.
         .task(id: store.selectedHostID) {
