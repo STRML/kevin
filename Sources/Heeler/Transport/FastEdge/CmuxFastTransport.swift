@@ -220,7 +220,8 @@ actor CmuxFastTransport: CmuxTransport {
     ) async throws -> CmuxFastTransport {
         let deviceKey = deviceKeyStore.keyPair()
         let lease = settings.routeLease
-        let lastWinner = await lease?.leases.lastWinningRoute(for: lease.host)
+        let lastWinner: Int? =
+            if let lease { await lease.leases.lastWinningRoute(for: lease.host) } else { nil }
         let dial: @Sendable (Int?) async throws -> (connection: CmuxFastTransport, route: Int) = { leased in
             let candidates = try candidates(among: settings.routes, following: leased)
             let (index, route, channel) = try await raceRoutes(

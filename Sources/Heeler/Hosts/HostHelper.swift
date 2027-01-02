@@ -6,13 +6,14 @@ enum HostHelperCompatibility {
     /// `plugin/helper/version.json` when this app was built. The shared
     /// `plugin/test-vectors/host-helper-version-v1.json` pins both sides, so a
     /// Helper release must update this constant too.
-    static let bundled = PluginVersion(0, 5, 45)
+    static let bundled = PluginVersion(0, 5, 46)
     /// The first Helper that sends Agent Notifications.
     static let firstWithNotifications = PluginVersion(0, 4, 0)
     /// The first Helper that drives a Live Activity through the Push Relay.
     static let firstWithLiveActivities = PluginVersion(0, 5, 0)
     static let firstWithRex = PluginVersion(0, 5, 14)
     static let firstWithCmux = PluginVersion(0, 5, 16)
+    static let firstWithCmuxLiveActivities = PluginVersion(0, 5, 46)
 }
 
 /// `plugin/helper/manifest.json`: the version and every other file's SHA-256,
@@ -586,25 +587,25 @@ struct HostHelperNotificationStanding: Sendable, Equatable {
             drivesLiveActivity = false
             return
         }
-        let minimumLiveActivity =
-            serverKind == .rex
-            ? HostHelperCompatibility.firstWithRex
-            : HostHelperCompatibility.firstWithLiveActivities
+        let minimumLiveActivity = switch serverKind {
+        case .rex: HostHelperCompatibility.firstWithRex
+        case .cmux: HostHelperCompatibility.firstWithCmuxLiveActivities
+        default: HostHelperCompatibility.firstWithLiveActivities
+        }
         let lacksLiveActivity = installedVersion.map { $0 < minimumLiveActivity } ?? false
-        let supportsLiveActivity = serverKind != .cmux && !lacksLiveActivity
         switch status {
         case .installed, .newer:
             canRegister = true
             requirement =
                 lacksLiveActivity
                 ? String(localized: "Host Helper: \(presentation.value). Live Activity needs a newer Host Helper. \(action)") : nil
-            drivesLiveActivity = supportsLiveActivity
+            drivesLiveActivity = !lacksLiveActivity
         case .lingerOff, .serviceNodeGone:
             // It runs now, so it notifies, only not once the last login has ended
             // or once this process ends.
             canRegister = true
             requirement = asRequirement
-            drivesLiveActivity = supportsLiveActivity
+            drivesLiveActivity = !lacksLiveActivity
         case .notInstalled, .damaged, .nodeMissing, .serviceFailed:
             canRegister = false
             requirement = asRequirement

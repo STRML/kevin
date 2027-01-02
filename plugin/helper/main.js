@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { cmuxLiveActivityListener } from "./cmux/activity.js";
 import { start as followCmux } from "./cmux/follower.js";
 import { combineListeners, followRegisteredSessions } from "./core/follower.js";
 import { liveActivityListener, rexLiveActivityListener, tmuxLiveActivityListener } from "./notifications/activity.js";
@@ -40,7 +41,7 @@ keepLogBounded(directory);
 keepApnsStatus({ directory, log });
 let fastEdge = null;
 if (process.platform === "darwin") {
-  followCmux({ directory, log });
+  followCmux({ directory, log, listener: cmuxLiveActivityListener({ directory, log }) });
   cmuxUsage({ directory, log });
   try {
     fastEdge = startFastEdgeServer({ directory, log });

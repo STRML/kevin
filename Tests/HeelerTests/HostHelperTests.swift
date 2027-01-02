@@ -593,7 +593,21 @@ struct HostHelperServiceTests {
         _ = try await installer.install(over: older, bundle: bundle)
         let current = try await installer.read().notificationStanding(for: .cmux)
         #expect(current.canRegister)
-        #expect(!current.drivesLiveActivity)
+        #expect(current.drivesLiveActivity)
+        #expect(current.requirement == nil)
+    }
+
+    @Test func aCmuxHostBelowTheFirstHelperWithItsLiveActivityStillGetsNotifications() async throws {
+        _ = try await installer.install(
+            over: try await installer.read(), bundle: HostHelperFixture.bundle(version: "0.5.45"))
+        let reading = try await installer.read()
+        let cmux = reading.notificationStanding(for: .cmux)
+        #expect(cmux.canRegister)
+        #expect(!cmux.drivesLiveActivity)
+        #expect(
+            cmux.requirement
+                == "Host Helper: 0.5.45. Live Activity needs a newer Host Helper. See this Host's page in Hosts.")
+        #expect(reading.notificationStanding(for: .tmux).drivesLiveActivity)
     }
 
     /// An Update from `0.0.1`, ready to run.

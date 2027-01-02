@@ -1,6 +1,10 @@
 {
-  "version": "0.5.45",
+  "version": "0.5.46",
   "files": [
+    {
+      "path": "cmux/activity.js",
+      "sha256": "17ff1cebf515a6ccd7f8894acb862f3c1bd9cac8840826b77b60d280c41be1ff"
+    },
     {
       "path": "cmux/agy-prompt.js",
       "sha256": "a14e452afbb32fbf423db94db253c5521f1e2273719e8183bf207e20f91aa166"
@@ -11,7 +15,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "c512103993d5f7fd5f0f389ba225421c473cf413fa882ddfbe64b1f62f20d2ed"
+      "sha256": "d5991a0625e62d057a518f6de3bceaa1f80918a4a843dd6384349a222ecdf27d"
     },
     {
       "path": "cmux/hook-sessions.js",
@@ -23,7 +27,7 @@
     },
     {
       "path": "cmux/next-follower.js",
-      "sha256": "eda9af22559bef78c7ef2d2fd0be2d55c3ca3b04baee70510a564d5143a14108"
+      "sha256": "2655ab2cad462b0be4c10cbd783403592ddf04517899e138f62a767bf1425204"
     },
     {
       "path": "cmux/notifier.js",
@@ -55,7 +59,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "92b620f54616079a4c0e9e5d31391f45c10cd7c7fed6d4db899e1cf51c39fea8"
+      "sha256": "c1f8508b4ef6f5655ac02da194f957d6d5490a1cfa666909f964c2e932507e1b"
     },
     {
       "path": "core/agent-rule.js",
@@ -119,7 +123,7 @@
     },
     {
       "path": "kevind/noise-edge.js",
-      "sha256": "6bb8ea5a9e9cd7bcbd2be5a315d845e87317d53f1e640c15ebeeaf0f688815ad"
+      "sha256": "81fe5feec4ea7eb33092342e47d7595d358f730798876abccb397ca0abe6ae9e"
     },
     {
       "path": "kevind/noise-ik.js",
@@ -143,11 +147,11 @@
     },
     {
       "path": "main.js",
-      "sha256": "4a8bb210ce2faf743db5e1faf0e3a493f2e9e0f13d9fede139d3192d23a7b181"
+      "sha256": "ba2ef649f018e677c7a48e76e08bb0aa9710f893585ed30fbb3b008c1bdcf3fc"
     },
     {
       "path": "notifications/activity.js",
-      "sha256": "0636c5de1063bab2b7895961349af9e4f864a7c71575d9b5d593f9004722911f"
+      "sha256": "6f6e5c6a1eb4f9d99f989e78eb9ecccc9bf517abb08bca918c0d265da4e1b3a5"
     },
     {
       "path": "notifications/notifier.js",
@@ -459,7 +463,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "4014ae23bfe414ca5127cdd0d5dbd069d7723d6815a8c5bc820bd219629d605c"
+      "sha256": "59fb3e55df8f22c7c2ad474ea7ed9cc5c9fc31890277e14623e97c844d52533f"
     }
   ]
 }
