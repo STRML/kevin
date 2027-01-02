@@ -271,43 +271,20 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     func visibleLinesAndCell(
         at point: CGPoint
     ) -> (lines: [String], row: Int, column: Int, gridColumns: Int)? {
-        if isDirectMode, pendingLiveGrid != nil {
-            flushPendingLiveGridIfNeeded()
-        }
-        guard !store.isEmpty, cellSize.width > 0, cellSize.height > 0 else { return nil }
+        guard let hit = hitTestCell(at: point) else { return nil }
         let gridColumns = max(1, store.columns > 0 ? store.columns : localGridSize.columns)
-        let column = Int(floor((point.x - gridOrigin.x) / cellSize.width))
-        guard column >= 0, column < gridColumns else { return nil }
-
-        if !store.pinnedTopRows.isEmpty,
-           point.y >= gridOrigin.y,
-           point.y < pinnedTopHeight
-        {
-            let row = Int(floor((point.y - gridOrigin.y) / cellSize.height))
-            guard row >= 0, row < store.pinnedTopRows.count else { return nil }
-            return (store.pinnedTopRows.map(\.plainText), row, column, gridColumns)
+        switch hit.region {
+        case .pinnedTop:
+            return (store.pinnedTopRows.map(\.plainText), hit.cell.row, hit.cell.column, gridColumns)
+        case .pinnedBottom:
+            return (store.pinnedBottomRows.map(\.plainText), hit.cell.row, hit.cell.column, gridColumns)
+        case .body:
+            let contextMargin = 16
+            let sliceStart = max(0, hit.cell.row - contextMargin)
+            let sliceEnd = min(store.bodyRows.count, hit.cell.row + contextMargin + 1)
+            let lines = store.bodyRows[sliceStart ..< sliceEnd].map(\.plainText)
+            return (lines, hit.cell.row - sliceStart, hit.cell.column, gridColumns)
         }
-
-        if !store.pinnedBottomRows.isEmpty,
-           point.y >= pinnedBottomTop,
-           point.y < bounds.height
-        {
-            let row = Int(floor((point.y - pinnedBottomTop) / cellSize.height))
-            guard row >= 0, row < store.pinnedBottomRows.count else { return nil }
-            return (store.pinnedBottomRows.map(\.plainText), row, column, gridColumns)
-        }
-
-        let body = bodyFrame
-        guard body.contains(point), !store.bodyRows.isEmpty else { return nil }
-        let contentY = (point.y - body.minY) + scrollView.contentOffset.y
-        let bodyRow = Int(floor(contentY / cellSize.height))
-        guard bodyRow >= 0, bodyRow < store.bodyRows.count else { return nil }
-
-        let contextMargin = 16
-        let sliceStart = max(0, bodyRow - contextMargin)
-        let sliceEnd = min(store.bodyRows.count, bodyRow + contextMargin + 1)
-        let lines = store.bodyRows[sliceStart ..< sliceEnd].map(\.plainText)
-        return (lines, bodyRow - sliceStart, column, gridColumns)
     }
 
     override init(frame: CGRect) {
@@ -481,8 +458,6 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 renderVisibleTiles()
                 renderPinnedStripsIfNeeded(force: true)
                 layoutCursorView()
-                updateSelectionOverlay()
-                updateFindOverlay()
             }
         }
     }
@@ -694,26 +669,21 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let removedPinnedTop = (update.pinnedBandsChanged && store.pinnedTopRows.count > oldPinnedTopCount)
             ? max(0, store.pinnedTopRows.count - oldPinnedTopCount - update.pinnedTopOffsetAdjustment)
             : 0
-        if update.reset || store.theme != oldTheme {
-            if update.reset {
-                clearSelection()
-            } else {
-                adjustSelectionForRowShift(
-                    prepended: update.prependedTopRows,
-                    trimmed: update.trimmedTopRows,
-                    removedPinnedTop: removedPinnedTop,
-                    oldLiveWindowStart: oldLiveWindowStart)
-            }
-            purgeTiles()
+        if update.reset {
+            clearSelection()
         } else {
-            if hadPrepended || hadTrimmed {
-                tileRowOrigin += update.trimmedTopRows - update.prependedTopRows
-            }
             adjustSelectionForRowShift(
                 prepended: update.prependedTopRows,
                 trimmed: update.trimmedTopRows,
                 removedPinnedTop: removedPinnedTop,
                 oldLiveWindowStart: oldLiveWindowStart)
+        }
+        if update.reset || store.theme != oldTheme {
+            purgeTiles()
+        } else {
+            if hadPrepended || hadTrimmed {
+                tileRowOrigin += update.trimmedTopRows - update.prependedTopRows
+            }
             if let dirty = update.dirtyRowRange {
                 invalidateTiles(forBodyRows: dirty)
             }
@@ -3190,6 +3160,8 @@ final class TerminalHistoryFindBar: UIView, UITextFieldDelegate {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    var isSearchFieldFocused: Bool { textField.isFirstResponder }
 
     func focus() {
         textField.becomeFirstResponder()

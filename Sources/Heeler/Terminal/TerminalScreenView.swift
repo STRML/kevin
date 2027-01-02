@@ -4863,9 +4863,10 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     }
 
     override var keyCommands: [UIKeyCommand]? {
+        guard historyScrollView.hasContent else { return super.keyCommands }
         let findCommand = UIKeyCommand(
             title: String(localized: "Find in Scrollback"),
-            action: #selector(handleFindKeyCommand),
+            action: #selector(showHistoryFind),
             input: "f",
             modifierFlags: .command)
         return (super.keyCommands ?? []) + [findCommand]
@@ -4888,7 +4889,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         historyFindButton.accessibilityLabel = String(localized: "Find in Scrollback")
         historyFindButton.accessibilityIdentifier = "terminal.history.find.button"
         historyFindButton.isHidden = true
-        historyFindButton.addTarget(self, action: #selector(handleFindButtonTapped), for: .touchUpInside)
+        historyFindButton.addTarget(self, action: #selector(showHistoryFind), for: .touchUpInside)
         addSubview(historyFindButton)
     }
 
@@ -4910,15 +4911,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         }
     }
 
-    @objc private func handleFindKeyCommand() {
-        showHistoryFind()
-    }
-
-    @objc private func handleFindButtonTapped() {
-        showHistoryFind()
-    }
-
-    func showHistoryFind() {
+    @objc func showHistoryFind() {
         let bar: TerminalHistoryFindBar
         if let existing = historyFindBar {
             bar = existing
@@ -4949,15 +4942,18 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         }
         historyFindButton.isHidden = true
         bringSubviewToFront(bar)
-        bar.isHidden = false
         bar.focus()
     }
 
     func dismissHistoryFind() {
+        let restoreFocus = (historyFindBar?.isSearchFieldFocused == true) && window != nil
         historyFindBar?.removeFromSuperview()
         historyFindBar = nil
         historyScrollView.clearFind()
         updateHistoryFindButtonVisibility()
+        if restoreFocus {
+            becomeFirstResponder()
+        }
     }
 
     @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {

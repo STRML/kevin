@@ -170,8 +170,7 @@ struct ConsoleWorkspaceCard: Identifiable, Equatable, Sendable {
                 items.append((.summary, .none))
             }
         }
-        var seenIDs: Set<Placed.ID> = []
-        return items.enumerated().compactMap { index, item in
+        return items.enumerated().map { index, item in
             let id: Placed.ID =
                 switch item.0 {
                 case .header: .header(primary.id)
@@ -179,7 +178,6 @@ struct ConsoleWorkspaceCard: Identifiable, Equatable, Sendable {
                 case .checkout(let section): .checkout(section.id)
                 case .agent(let agent, _, _): .agent(agent.id)
                 }
-            guard seenIDs.insert(id).inserted else { return nil }
             let followsHeader: Bool =
                 switch index > 0 ? items[index - 1].0 : nil {
                 case .header?, .checkout?: true
@@ -211,9 +209,7 @@ struct ConsoleWorkspaceCard: Identifiable, Equatable, Sendable {
             if let parentID = section.parentID,
                 let index = cards.lastIndex(where: { $0.id == parentID })
             {
-                if !cards[index].nested.contains(where: { $0.id == section.id }) {
-                    cards[index] = Self(primary: cards[index].primary, nested: cards[index].nested + [section])
-                }
+                cards[index] = Self(primary: cards[index].primary, nested: cards[index].nested + [section])
             } else {
                 cards.append(Self(primary: section, nested: []))
             }
@@ -769,6 +765,8 @@ final class ConsoleListPresentationStore {
         searchQuery: String = ""
     ) -> [ConsoleAgent] {
         _ = orderFreezeGeneration
+        var seenAgentIDs: Set<ConsoleAgent.ID> = []
+        let agents = agents.filter { seenAgentIDs.insert($0.id).inserted }
         let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedSearch != lastOrderSearchQuery {
             lastOrderSearchQuery = trimmedSearch

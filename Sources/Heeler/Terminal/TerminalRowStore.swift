@@ -371,17 +371,11 @@ struct TerminalRowStore: Sendable {
             return String(text[..<idx])
         }
 
-        if start.row == clampedEndRow {
-            let low = max(0, min(maxCol, start.column))
-            let high = max(low, min(maxCol, end.column + 1))
-            return trimTrailingSpaces(regionRows[start.row].cellText(in: low..<high))
-        }
-
         var lines: [String] = []
         lines.reserveCapacity(clampedEndRow - start.row + 1)
         for rowIdx in start.row...clampedEndRow {
             let low = rowIdx == start.row ? max(0, min(maxCol, start.column)) : 0
-            let high = rowIdx == clampedEndRow ? max(0, min(maxCol, end.column + 1)) : maxCol
+            let high = rowIdx == clampedEndRow ? max(low, min(maxCol, end.column + 1)) : maxCol
             lines.append(trimTrailingSpaces(regionRows[rowIdx].cellText(in: low..<high)))
         }
         return lines.joined(separator: "\n")
@@ -497,10 +491,8 @@ struct TerminalRowStore: Sendable {
             }
             cursorIndex = found.upperBound
             cursorCol = endCol
-            if endCol > startCol {
-                matches.append(TerminalSearchMatch(
-                    region: region, row: row, columnRange: startCol..<endCol))
-            }
+            matches.append(TerminalSearchMatch(
+                region: region, row: row, columnRange: startCol..<endCol))
             searchStart = found.upperBound > found.lowerBound
                 ? found.upperBound
                 : text.index(after: found.lowerBound)

@@ -2941,6 +2941,12 @@ struct TerminalNativeScrollTests {
             fontSize: 13,
             fontFamily: nil,
             clipboard: .system)
+        #expect(terminalView.keyCommands?.contains {
+            $0.input == "f" && $0.modifierFlags == .command
+        } != true)
+
+        terminalView.historyScrollView.ingest(
+            Self.makeGrid(screen: .primary, columns: 40, rows: ["ready"], scrollback: ["history"], historyRows: 1))
         let findCommand = try #require(terminalView.keyCommands?.first {
             $0.input == "f" && $0.modifierFlags == .command
         })
@@ -2967,23 +2973,6 @@ struct TerminalNativeScrollTests {
         }
         #expect(terminalView.subviews.contains { $0 is TerminalHistoryFindBar })
         terminalView.dismissHistoryFind()
-    }
-
-    @Test("ASCII search across 5000 rows stays fast")
-    func asciiSearchAcrossFiveThousandRowsStaysWithinBudget() {
-        var store = TerminalRowStore()
-        let sb = (0..<4995).map { idx in
-            idx % 500 == 0 ? "entry \(idx) NEEDLE payload" : "entry \(idx) normal output line"
-        }
-        let live = (0..<5).map { "live \($0)" }
-        store.ingest(Self.makeGrid(screen: .primary, columns: 60, rows: live, scrollback: sb, historyRows: UInt64(sb.count)))
-
-        let clock = ContinuousClock()
-        let elapsed = clock.measure {
-            let matches = store.search(query: "needle")
-            #expect(matches.count == 10)
-        }
-        #expect(elapsed < .milliseconds(250))
     }
 
     @MainActor

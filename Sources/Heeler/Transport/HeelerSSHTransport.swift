@@ -2251,7 +2251,6 @@ actor HeelerSSHTransport: Transport {
 #endif
 
     static func isFatalDirectoryLinkError(_ error: any Error) -> Bool {
-        if error is CancellationError { return true }
         if case SSHError.connectionInvalidated = error { return true }
         if let failure = hostFileFailure(for: error) {
             if failure.retiresChannel { return true }

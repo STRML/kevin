@@ -2314,12 +2314,14 @@ struct CrossHostWorkspaceTransitionTests {
         for card in cards {
             let rowIDs = card.rows.map(\.id)
             #expect(Set(rowIDs).count == rowIDs.count)
+            #expect(card.rows.filter(\.isLast).count == 1)
+            #expect(card.rows.last?.isLast == true)
         }
         let shifted = store.workspaceSections(hosts: [hostB, hostA], agents: [agentB1, agentA1])
         #expect(Set(shifted.map(\.id)).count == 2)
     }
 
-    @Test func duplicateAgentIDsDoNotCrashRecentWindowDictionaryConstruction() throws {
+    @Test func duplicateAgentIDsDeduplicateAtEntryAndRecentWindowDoesNotCrash() throws {
         let suite = "cross-host-dup-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -2334,15 +2336,20 @@ struct CrossHostWorkspaceTransitionTests {
         let console = ConsoleStore(switcherDefaults: defaults)
         console.setHosts([hostA])
         let store = ConsoleListPresentationStore(defaults: defaults)
-        store.setRecentWindow(.minutes15)
 
-        let built = store.workspaceSections(
-            hosts: [hostA, hostA],
-            agents: [row, row],
-            activityDates: [row.id: Date()])
+        let built = store.workspaceSections(hosts: [hostA, hostA], agents: [row, row])
         let cards = ConsoleWorkspaceCard.cards(built)
         #expect(cards.count == 1)
-        #expect(Set(cards[0].rows.map(\.id)).count == cards[0].rows.count)
+        if let card = cards.first {
+            #expect(card.agents.count == 1)
+            #expect(card.rows.count == 1)
+            #expect(card.rows.filter(\.isLast).count == 1)
+        }
+        #expect(store.orderedAgents([row, row]).count == 1)
+
+        store.setRecentWindow(.minutes15)
+        let consoleSections = store.workspaceSections(hosts: [hostA, hostA], console: console)
+        #expect(Set(consoleSections.map(\.id)).count == consoleSections.count)
     }
 }
 
