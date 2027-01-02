@@ -920,23 +920,37 @@ struct ChatMarkdownTests {
         #expect(usedIncrementalState, "Expected incremental state to engage on multi-paragraph stream")
     }
 
-    @Test("Code render cache keys by canonical language and preserves image links")
+    @Test("Code is colored by its language and keeps its image links")
     @MainActor
-    func codeRenderCacheHighlightsAndPreservesLinks() {
-        let cache = ChatMarkdownRenderCache(maximumEntries: 8, observesMemoryWarning: false)
-        let swift = AttributedString("let path = \"shot.png\"")
-        let highlighted = cache.renderedCode(swift, language: "swift", opensImages: false, enablesFileLinks: false)
-        #expect(highlighted.runs.contains { $0.foregroundColor != nil })
-        #expect(cache.count == 1)
+    func codeIsHighlightedByItsLanguageAndKeepsItsLinks() throws {
+        func code(_ source: String, canOpenImages: Bool = false) throws -> NSAttributedString {
+            let typography = ChatMarkdownNativeTypography(
+                traits: .current, isMuted: false, canOpenImages: canOpenImages, canOpenFiles: false)
+            let prepared = ChatMarkdownNativePreparedBlock.build(
+                from: try #require(ChatMarkdown.blocks(from: source).first), payload: nil,
+                fonts: ChatMarkdownNativeFontPack(typography: typography))
+            guard case .code(let text, _, _) = prepared else { throw CancellationError() }
+            return text
+        }
+        func colors(in text: NSAttributedString) -> Set<UIColor> {
+            var found: Set<UIColor> = []
+            text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+                if let color = value as? UIColor { found.insert(color) }
+            }
+            return found
+        }
+        let body = "let path = \"/var/empty/shot.png\""
+        #expect(try colors(in: code("```swift\n\(body)\n```")).count > 1)
+        #expect(try colors(in: code("```\n\(body)\n```")) == [.label])
 
-        // Same canonical family alias hits the cache.
-        _ = cache.renderedCode(swift, language: "Swift", opensImages: false, enablesFileLinks: false)
-        #expect(cache.count == 1)
-
-        // Plaintext without links bypasses highlighting and caching.
-        let plain = cache.renderedCode(swift, language: nil, opensImages: false, enablesFileLinks: false)
-        #expect(plain.runs.allSatisfy { $0.foregroundColor == nil })
-        #expect(cache.count == 1)
+        // Only a line that is a path opens its image; a path quoted inside code stays code.
+        let linked = try code("```swift\n\(body)\n/var/empty/line.png\n```", canOpenImages: true)
+        var links: [String: String] = [:]
+        linked.enumerateAttribute(.link, in: NSRange(location: 0, length: linked.length)) { value, range, _ in
+            guard let url = value as? URL else { return }
+            links[(linked.string as NSString).substring(with: range)] = ChatImageLink.opening(url)?.path
+        }
+        #expect(links == ["/var/empty/line.png": "/var/empty/line.png"])
     }
 
     @Test("A source of exactly 48 KB still parses; one byte more does not")
@@ -1107,7 +1121,7 @@ struct ChatMarkdownTests {
             minimumColumnWidth: 72)
         let fonts = ChatMarkdownNativeFontPack(typography: typography)
         let nativeAttr = fonts.attributedString(
-            for: li2.content,
+            runs: ChatMarkdownBlockPayload.runs(of: li2.content),
             plainText: String(li2.content.characters),
             hasAnyInlineIntent: li2.hasAnyInlineIntent,
             baseFont: fonts.body,
@@ -1134,13 +1148,21 @@ struct ChatMarkdownTests {
         #expect(swiftUIStyled.runs.contains { ($0.baselineOffset ?? 0) < 0 })
 
         let mixedCodeAndMath = try #require(ChatMarkdown.blocks(from: "Run `bench` in $O(N^2)$ time.").first)
-        let swiftUIReading = ChatMarkdownView.readingText(
-            mixedCodeAndMath.content,
-            font: .body,
-            code: .body.monospaced(),
-            tint: .accentColor,
-            opensImages: false)
-        #expect(swiftUIReading.runs.contains { ($0.baselineOffset ?? 0) > 0 })
+        let mixed = fonts.attributedString(
+            runs: ChatMarkdownBlockPayload.runs(of: mixedCodeAndMath.content),
+            plainText: mixedCodeAndMath.text,
+            hasAnyInlineIntent: mixedCodeAndMath.hasAnyInlineIntent,
+            baseFont: fonts.body,
+            baseColor: .label)
+        var raised = ""
+        var tinted = ""
+        mixed.enumerateAttributes(in: NSRange(location: 0, length: mixed.length)) { attributes, range, _ in
+            let text = (mixed.string as NSString).substring(with: range)
+            if let offset = attributes[.baselineOffset] as? CGFloat, offset > 0 { raised += text }
+            if attributes[.backgroundColor] != nil { tinted += text }
+        }
+        #expect(raised == "2")
+        #expect(tinted == "bench")
     }
 
     @Test("LaTeX math leaves currency, shell variables, escaped brackets, and code untouched")
@@ -1426,5 +1448,171 @@ struct ChatMarkdownTests {
             }
         }
         return result
+    }
+}
+
+/// What `ChatMarkdownDocumentUIView` gives VoiceOver and a long press where a message is read block by block: a
+/// GitHub body, a file preview, a plan. SwiftUI gave each of these for free.
+@MainActor
+@Suite("Chat Markdown document, block by block")
+struct ChatMarkdownDocumentAccessibilityTests {
+    private static let source = """
+        # Title
+
+        A paragraph with [a link](https://example.com) in it.
+
+        - [ ] Open task
+        - [x] Done task
+        - Plain item
+
+        > Quoted text
+
+        ---
+
+        ```swift
+        let value = 1
+        ```
+
+        | Name | Value |
+        | --- | --- |
+        | Route | [exec](https://example.org/exec) |
+        """
+    private static let wideTable = """
+        | A | B | C | D | E |
+        | --- | --- | --- | --- | --- |
+        | 1 | 2 | 3 | 4 | 5 |
+        """
+
+    private func typography(_ size: UIContentSizeCategory = .large) -> ChatMarkdownNativeTypography {
+        ChatMarkdownNativeTypography(
+            traits: UITraitCollection(preferredContentSizeCategory: size), isMuted: false, canOpenImages: false,
+            canOpenFiles: false)
+    }
+
+    private func document(_ blocks: [ChatMarkdownBlock], width: CGFloat = 360) -> ChatMarkdownDocumentUIView {
+        let document = ChatMarkdownDocumentUIView()
+        show(blocks, in: document, width: width)
+        return document
+    }
+
+    private func show(
+        _ blocks: [ChatMarkdownBlock], in document: ChatMarkdownDocumentUIView, width: CGFloat = 360,
+        size: UIContentSizeCategory = .large
+    ) {
+        document.apply(blocks: blocks, typography: typography(size))
+        document.frame = CGRect(origin: .zero, size: document.resolveLayout(forWidth: width))
+        document.layoutIfNeeded()
+    }
+
+    /// Everything read as text, in order, with the cells of a table that scrolls in its place.
+    private func texts(_ document: ChatMarkdownDocumentUIView) -> [UIAccessibilityElement] {
+        (document.accessibilityElements ?? []).flatMap { element -> [UIAccessibilityElement] in
+            if let grid = element as? ChatMarkdownTableGridUIView {
+                return grid.accessibilityElements as? [UIAccessibilityElement] ?? []
+            }
+            return (element as? UIAccessibilityElement).map { [$0] } ?? []
+        }
+    }
+
+    @Test func everyBlockIsReadOnItsOwnInOrder() throws {
+        let blocks = ChatMarkdown.blocks(from: Self.source)
+        let document = document(blocks)
+        let elements = texts(document)
+        #expect(elements.map(\.accessibilityLabel) == [
+            "Title", "A paragraph with a link in it.", "Unchecked, Open task", "Checked, Done task",
+            blocks[4].text, "Quoted text", "swift, let value = 1", "Name, Route", "Value, exec",
+        ])
+        #expect(elements.map { $0.accessibilityTraits.contains(.header) } == [true] + Array(repeating: false, count: 8))
+
+        let frames = elements.map(\.accessibilityFrameInContainerSpace)
+        #expect(frames.allSatisfy { $0.width > 0 && $0.height > 0 && document.bounds.insetBy(dx: -1, dy: -1).contains($0) })
+        for (index, frame) in frames.enumerated() {
+            for other in frames[(index + 1)...] {
+                #expect(!frame.insetBy(dx: 0.5, dy: 0.5).intersects(other), "\(frame) covers \(other)")
+            }
+        }
+    }
+
+    @Test func aCodeBlocksCopyButtonIsReachedBeforeItsCode() throws {
+        let elements = try #require(document(ChatMarkdown.blocks(from: Self.source)).accessibilityElements)
+        let button = try #require(elements.firstIndex { $0 is ChatMarkdownCodeCopyButton })
+        #expect((elements[button + 1] as? UIAccessibilityElement)?.accessibilityLabel == "swift, let value = 1")
+        #expect((elements[button] as? UIView)?.accessibilityLabel?.isEmpty == false)
+    }
+
+    @Test func aBlocksLinksOpenFromItsActions() throws {
+        var opened: [String] = []
+        let document = document(ChatMarkdown.blocks(from: Self.source))
+        document.linkActions = ChatMarkdownLinkActions(
+            imageOpener: nil, fileOpener: nil, hostLinkOpener: nil, openURL: { opened.append($0.absoluteString) })
+        let actions = texts(document).map { $0.accessibilityCustomActions ?? [] }
+        #expect(actions.map { $0.map(\.name) } == [[], ["a link"], [], [], [], [], [], [], ["exec"]])
+        for action in actions.joined() {
+            #expect(action.actionHandler?(action) == true)
+        }
+        #expect(opened == ["https://example.com", "https://example.org/exec"])
+    }
+
+    @Test func aTableWiderThanTheScreenIsReadInsideItsScrollView() throws {
+        let elements = try #require(document(ChatMarkdown.blocks(from: Self.wideTable)).accessibilityElements)
+        #expect(elements.count == 1)
+        let grid = try #require(elements.first as? ChatMarkdownTableGridUIView)
+        let cells = try #require(grid.accessibilityElements as? [UIAccessibilityElement])
+        #expect(cells.map(\.accessibilityLabel) == ["A, 1", "B, 2", "C, 3", "D, 4", "E, 5"])
+        #expect(cells.allSatisfy { grid.bounds.contains($0.accessibilityFrameInContainerSpace) })
+        let last = try #require(cells.last)
+        #expect(last.accessibilityFrameInContainerSpace.maxX > 360)
+    }
+
+    @Test func aTablesCellsSitOnTheirRowsPastAnEmptyOne() throws {
+        let document = document(ChatMarkdown.blocks(from: """
+            | A | B |
+            | --- | --- |
+            | 1 | 2 |
+            |  |  |
+            | 3 | 4 |
+            """))
+        let cells = texts(document)
+        #expect(cells.map(\.accessibilityLabel) == ["A, 1", "B, 2", "A, 3", "B, 4"])
+        let frames = cells.map(\.accessibilityFrameInContainerSpace)
+        try #require(frames.count == 4)
+        #expect(frames[0].minY > 0 && frames[0].minY == frames[1].minY)
+        #expect(frames[2].minY > frames[0].maxY && frames[2].minY == frames[3].minY)
+        #expect(abs(frames[3].maxY - document.bounds.height) <= 1)
+    }
+
+    /// VoiceOver loses its place when the element it is on goes away.
+    @Test func aStreamedTokenKeepsTheElementsAboveIt() throws {
+        let settled = ChatMarkdown.blocks(from: Self.source)
+        let document = document(settled + ChatMarkdown.blocks(from: "Tail"))
+        let before = texts(document)
+        show(settled + ChatMarkdown.blocks(from: "Tail grows"), in: document)
+        let after = texts(document)
+        #expect(after.count == before.count)
+        #expect(zip(before, after).dropLast().allSatisfy { $0 === $1 })
+        #expect(after.last?.accessibilityLabel == "Tail grows")
+
+        show(settled, in: document, size: .accessibilityLarge)
+        let resized = texts(document)
+        #expect(resized.map(\.accessibilityLabel) == after.dropLast().map(\.accessibilityLabel))
+        #expect(resized[1].accessibilityFrameInContainerSpace.height > after[1].accessibilityFrameInContainerSpace.height)
+    }
+
+    @Test func aDocumentWithNothingInItHasNoHeightAndNoElements() {
+        let document = document([])
+        #expect(document.resolveLayout(forWidth: 360).height == 0)
+        #expect(document.accessibilityElements?.isEmpty == true)
+    }
+
+    @Test func aLongPressCopiesTheBlockUnderIt() throws {
+        let document = document(ChatMarkdown.blocks(from: Self.source))
+        let copied = texts(document).prefix(7).map { element in
+            let frame = element.accessibilityFrameInContainerSpace
+            return document.copyText(at: CGPoint(x: frame.midX, y: frame.midY))
+        }
+        #expect(copied == [
+            "Title", "A paragraph with a link in it.", "Open task", "Done task", "Plain item", "Quoted text", "let value = 1",
+        ])
+        #expect(document.copyText(at: CGPoint(x: 10, y: document.bounds.maxY + 50)) == nil)
     }
 }

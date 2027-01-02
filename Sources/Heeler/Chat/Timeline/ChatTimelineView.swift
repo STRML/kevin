@@ -1,9 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// SwiftUI's handle on `ChatTimelineController`.
+/// SwiftUI's handle on `ChatTimelineController`. The rows come from
+/// `timelineModel`, which the controller observes itself, so a streamed token
+/// never re-evaluates SwiftUI; `state` is for a caller without a model.
 struct ChatTimelineView: UIViewControllerRepresentable {
-    let state: ChatTimelineState
+    var state: ChatTimelineState? = nil
     var timelineModel: ChatTimelineModel? = nil
     /// Incremented after a send: follow the newest row again, unanimated.
     let followRequest: Int
@@ -55,7 +57,9 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         bottomEdge.controller = controller
         controller.setTrailingReserve(trailingReserve)
         controller.view.accessibilityElementsHidden = hidesFromAccessibility
-        controller.apply(state)
+        if let first = timelineModel?.latest ?? state {
+            controller.apply(first)
+        }
         return controller
     }
 
@@ -68,7 +72,10 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         bottomEdge.controller = controller
         controller.setTrailingReserve(trailingReserve)
         controller.view.accessibilityElementsHidden = hidesFromAccessibility
-        controller.apply(state)
+        if timelineModel == nil, let state {
+            // A cell resized inside SwiftUI's update keeps drawing its old content.
+            Task { [weak controller] in controller?.applyUnlessOutdated(state) }
+        }
         let coordinator = context.coordinator
         if coordinator.followRequest != followRequest {
             coordinator.followRequest = followRequest

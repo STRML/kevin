@@ -1,7 +1,10 @@
 import CoreGraphics
 import Foundation
+import Observation
+import SwiftUI
 import Testing
 import UIKit
+import os
 
 @testable import Heeler
 
@@ -59,6 +62,33 @@ struct ChatTimelineModelTests {
         #expect(!model.state.isReady)
     }
 
+    @Test func aStreamedTokenInvalidatesReadersOfTheRowsButNotOfReadiness() async {
+        let model = ChatTimelineModel()
+        var entries = ChatTimelineFixture.entries(0..<3)
+        model.update(conversation: 1, input: ChatTimelineInput(entries: entries), isReady: true)
+        await model.settled()
+        #expect(model.isReady && model.hasRows)
+
+        let chrome = OSAllocatedUnfairLock(initialState: 0)
+        let rows = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = (model.isReady, model.hasRows, model.latest.revision)
+        } onChange: {
+            chrome.withLock { $0 += 1 }
+        }
+        withObservationTracking { _ = model.state } onChange: { rows.withLock { $0 += 1 } }
+
+        entries[2].content = .assistant(ChatAssistantMessage(text: "Answer 2, a token longer."))
+        model.update(conversation: 1, input: ChatTimelineInput(entries: entries), isReady: true)
+        await model.settled()
+        #expect(rows.withLock { $0 } == 1)
+        #expect(chrome.withLock { $0 } == 0)
+
+        model.reset()
+        #expect(!model.isReady && !model.hasRows)
+        #expect(chrome.withLock { $0 } == 1)
+    }
+
     @Test func updateIfNeededSkipsIdenticalRequestAndUpdatesSignalsSynchronously() async {
         let model = ChatTimelineModel()
         let entries = ChatTimelineFixture.entries(0..<3)
@@ -114,6 +144,73 @@ struct ChatRowBuilderTests {
         }
         #expect(source.hasSuffix("Edited."))
         #expect(!blocks.isEmpty)
+    }
+
+    /// A streamed token changes one block: the others keep the identity the
+    /// view draws and measures them under, even where the parser cannot settle
+    /// them yet, and only the changed one comes with a payload to draw.
+    @Test(arguments: ["- item one\n- item `two`\n- item thr", "First.\n\nSecond `code`.\n\n```swift\nlet a = 1"])
+    func aStreamedTokenKeepsEveryBlockItLeftAloneAndPreparesTheOneItChanged(_ text: String) async throws {
+        let builder = ChatRowBuilder()
+        func row(_ text: String, _ revision: Int) async throws -> ChatRow {
+            let entry = ChatEntry(
+                id: ChatEntryID("a"), sourceOffset: 0, content: .assistant(ChatAssistantMessage(text: text)))
+            let rows = await builder.rows(for: ChatTimelineInput(entries: [entry], entriesRevision: revision))
+            return try #require(rows.first)
+        }
+        func blocks(_ row: ChatRow) throws -> [ChatMarkdownBlock] {
+            guard case .assistant(_, let blocks) = row.content else { throw CancellationError() }
+            return blocks
+        }
+        let first = try await row(text, 1)
+        let before = try blocks(first)
+        #expect(Set(first.precomputedMarkdown.keys) == Set(before.map(\.renderID)))
+
+        let second = try await row(text + "4", 2)
+        let after = try blocks(second)
+        #expect(after == ChatMarkdown.blocks(from: text + "4"))
+        #expect(after.dropLast().map(\.renderID) == before.dropLast().map(\.renderID))
+        let changed = try #require(after.last)
+        #expect(changed.renderID != before.last?.renderID)
+        #expect(Array(second.precomputedMarkdown.keys) == [changed.renderID])
+    }
+
+    /// A plan and an answer with a page card are hosted, and prepare their own blocks.
+    @Test func aFullBuildPreparesOnlyTheNativeRowsTheListOpensOn() async {
+        var entries = (0..<40).map { index in
+            ChatEntry(
+                id: ChatEntryID("a\(index)"), sourceOffset: UInt64(index),
+                content: .assistant(ChatAssistantMessage(text: "Answer `\(index)`.")))
+        }
+        entries[38].content = .plan(ChatPlan(text: "Step `one`.", status: .succeeded))
+        entries[39].content = .assistant(ChatAssistantMessage(text: "See [page](/var/empty/page.html)."))
+        let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: entries))
+        let prepared = rows.indices.filter { !rows[$0].precomputedMarkdown.isEmpty }
+        #expect(prepared == Array(32..<38))
+        #expect(rows[39].precomputedHTMLPaths == ["/var/empty/page.html"])
+    }
+
+    /// The blocks an answer keeps were not prepared while a page card had it hosted.
+    @Test func anAnswerThatLosesItsPageCardPreparesEveryBlock() async throws {
+        let builder = ChatRowBuilder()
+        func row(_ text: String, _ revision: Int) async throws -> ChatRow {
+            let entry = ChatEntry(
+                id: ChatEntryID("a"), sourceOffset: 0, content: .assistant(ChatAssistantMessage(text: text)))
+            let rows = await builder.rows(for: ChatTimelineInput(entries: [entry], entriesRevision: revision))
+            return try #require(rows.first)
+        }
+        let hosted = try await row("Kept `code`.\n\n[page](/var/empty/page.html)", 1)
+        #expect(!hosted.drawsNativeMarkdown)
+        #expect(hosted.precomputedMarkdown.isEmpty)
+
+        let native = try await row("Kept `code`.\n\nNo page.", 2)
+        guard case .assistant(_, let before) = hosted.content, case .assistant(_, let after) = native.content else {
+            Issue.record("expected assistant rows")
+            return
+        }
+        #expect(after.first?.renderID == before.first?.renderID)
+        #expect(native.drawsNativeMarkdown)
+        #expect(Set(native.precomputedMarkdown.keys) == Set(after.map(\.renderID)))
     }
 
     @Test func aRowWhoseSpacingChangesIsANewRevision() async {
@@ -189,6 +286,262 @@ struct ChatRowViewTests {
         let sameRevA = ChatTimelineInput(entries: [user], entriesRevision: 7)
         let sameRevB = ChatTimelineInput(entries: [user], entriesRevision: 7)
         #expect(sameRevA == sameRevB)
+    }
+}
+
+/// An answer drawn in UIKit takes the place of the same row in SwiftUI, so it has to measure and read the same.
+@MainActor
+@Suite("Chat Markdown row without SwiftUI", .serialized)
+struct ChatMarkdownRowTests {
+    private static let source = """
+        # Title
+
+        A paragraph with `code`, **strong** text and [a link](https://example.com) that wraps over a few lines.
+
+        - [ ] Open task
+        - [x] Done task with [docs](https://example.org/docs)
+          1. Nested
+
+        > Quoted text
+
+        ```swift
+        let value = 1
+        ```
+
+        | Name | Value |
+        | --- | --- |
+        | Route | exec |
+        """
+
+    private static func row(isNested: Bool = false, isMuted: Bool = false, text: String = source) -> ChatRow {
+        ChatRow(
+            id: .entry(ChatEntryID("a")), content: .assistant(source: text, blocks: ChatMarkdown.blocks(from: text)),
+            revision: 1, topSpacing: 12, isNested: isNested, isMuted: isMuted)
+    }
+
+    private static func actions(copy: @escaping @MainActor (String) -> Void = { _ in }) -> ChatRowActions {
+        ChatRowActions(
+            toggle: { _ in }, loadOlder: {}, copy: copy, selectText: { _ in }, missingOutputText: "",
+            previewFile: { _, _ in })
+    }
+
+    /// The timeline's cell holding `content`, on a window whose sides are partly unsafe, under `traits`.
+    private func mounted(
+        _ content: any UIContentConfiguration, width: CGFloat, traits: (UIViewController) -> Void
+    ) throws -> (ChatHostingCell, UIWindow) {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 24, bottom: 0, right: 24)
+        traits(host)
+        let cell = ChatHostingCell(frame: CGRect(x: 0, y: 200, width: width, height: 100))
+        cell.contentConfiguration = content
+        host.view.addSubview(cell)
+        window.updateTraitsIfNeeded()
+        window.layoutIfNeeded()
+        return (cell, window)
+    }
+
+    private func height(of cell: ChatHostingCell) -> CGFloat {
+        let attributes = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        attributes.frame = cell.frame
+        return cell.preferredLayoutAttributesFitting(attributes).size.height
+    }
+
+    struct Shape: Sendable {
+        let width: CGFloat
+        let isNested: Bool
+        let size: DynamicTypeSize
+    }
+
+    @Test(arguments: [
+        Shape(width: 390, isNested: false, size: .large), Shape(width: 390, isNested: true, size: .accessibility2),
+        Shape(width: 744, isNested: true, size: .large), Shape(width: 1_180, isNested: false, size: .xxxLarge),
+    ])
+    func theUIKitRowIsAsTallAsTheSwiftUIOne(_ shape: Shape) throws {
+        for reading in [ChatReadingStyle.inherited, .proportional] {
+            let row = Self.row(isNested: shape.isNested, isMuted: shape.isNested)
+            let set: (UIViewController) -> Void = { host in
+                host.traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(shape.size)
+                host.traitOverrides[ChatReadingTrait.self] = reading
+                host.traitOverrides[ChatPercentTrait.self] = 110
+            }
+            let (native, nativeWindow) = try mounted(
+                ChatMarkdownRowConfiguration(row: row, actions: Self.actions()), width: shape.width, traits: set)
+            defer { nativeWindow.isHidden = true }
+            let hosted = UIHostingConfiguration {
+                ChatRowView(row: row, isExpanded: false, actions: Self.actions()).modifier(ChatFontDesign())
+            }
+            .margins(.all, 0)
+            .minSize(width: 0, height: 0)
+            let (swiftUI, swiftUIWindow) = try mounted(hosted, width: shape.width, traits: set)
+            defer { swiftUIWindow.isHidden = true }
+
+            let expected = height(of: swiftUI)
+            let drawn = height(of: native)
+            #expect(expected > 200)
+            #expect(
+                abs(drawn - expected) <= 1,
+                "\(drawn) against \(expected), \(reading) in \(shape), sides \(native.safeAreaInsets)")
+        }
+    }
+
+    @Test func aTextSizeChangeReachesARowAlreadyDrawn() throws {
+        let (cell, window) = try mounted(
+            ChatMarkdownRowConfiguration(row: Self.row(), actions: Self.actions()), width: 390,
+            traits: { $0.traitOverrides.preferredContentSizeCategory = .large })
+        defer { window.isHidden = true }
+        let before = height(of: cell)
+        window.rootViewController?.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        window.updateTraitsIfNeeded()
+        #expect(height(of: cell) > before * 1.3)
+    }
+
+    /// Inline code and tables take their colors from the theme; the system's draws code in the color of a link.
+    @Test func aRowDrawsInChatsThemeAndFollowsAChangeOfAppearance() throws {
+        func document(in view: UIView) -> ChatMarkdownDocumentUIView? {
+            (view as? ChatMarkdownDocumentUIView) ?? view.subviews.lazy.compactMap { document(in: $0) }.first
+        }
+        let row = Self.row()
+        guard case .assistant(_, let blocks) = row.content else { throw CancellationError() }
+        let paragraph = try #require(blocks.first { $0.hasAnyInlineIntent })
+        let (cell, window) = try mounted(
+            ChatMarkdownRowConfiguration(row: row, actions: Self.actions()), width: 390,
+            traits: { $0.traitOverrides[ChatReadingTrait.self] = .proportional })
+        defer { window.isHidden = true }
+        for (style, scheme) in [(UIUserInterfaceStyle.light, ColorScheme.light), (.dark, .dark), (.light, .light)] {
+            window.rootViewController?.traitOverrides.userInterfaceStyle = style
+            window.updateTraitsIfNeeded()
+            _ = height(of: cell)
+            let typography = try #require(document(in: cell)?.currentTypography)
+            #expect(typography.themeColors == ChatVisualStyle.themeColors(for: scheme))
+
+            let drawn = try #require(ChatMarkdownRenderCache.shared.cachedNativePreparedBlock(
+                for: .init(blockID: paragraph.renderID, styleKey: typography.styleKey, isQuoted: false)))
+            guard case .text(let text, _, _) = drawn else { throw CancellationError() }
+            let code = (text.string as NSString).range(of: "code")
+            let ink = try #require(text.attribute(.foregroundColor, at: code.location, effectiveRange: nil) as? UIColor)
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            #expect(Self.rgb(ink, traits) == Self.rgb(ChatVisualStyle.inlineCodeInkUIColor, traits))
+        }
+    }
+
+    private static func rgb(_ color: UIColor, _ traits: UITraitCollection) -> [Int] {
+        var (red, green, blue, alpha) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+        color.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return [red, green, blue, alpha].map { Int(($0 * 255).rounded()) }
+    }
+
+    @Test func voiceOverReadsTheRowAsOneElementWithItsActions() throws {
+        var copied: [String] = []
+        let row = Self.row()
+        let view = ChatMarkdownRowConfiguration(row: row, actions: Self.actions { copied.append($0) }).makeContentView()
+        #expect(view.isAccessibilityElement)
+        #expect(view.accessibilityIdentifier == "chat.message.a")
+        let label = try #require(view.accessibilityLabel)
+        for spoken in ["Title", "Unchecked, Open task", "Checked, Done task with docs", "swift, let value = 1", "Name, Route, Value, exec"] {
+            #expect(label.contains(spoken), "\(label) leaves out \(spoken)")
+        }
+        let actions = try #require(view.accessibilityCustomActions)
+        #expect(actions.map(\.name) == ["Copy", "Select Text", "a link", "docs", "Copy code"])
+        #expect(actions.first?.actionHandler?(actions[0]) == true)
+        #expect(copied == [Self.source])
+    }
+
+    /// What a streamed answer's tail looks like between tokens never enters the shared cache, where it would push
+    /// out the settled blocks the reader scrolls back to.
+    @Test func aStreamedAnswerLeavesTheSharedBlocksAlone() throws {
+        let cache = ChatMarkdownRenderCache.shared
+        cache.removeAll()
+        let document = ChatMarkdownDocumentUIView(frame: CGRect(x: 0, y: 0, width: 360, height: 400))
+        let typography = ChatMarkdownNativeTypography(
+            traits: .current, isMuted: false, canOpenImages: true, canOpenFiles: true)
+        let settled = ChatMarkdown.blocks(from: "Settled one.\n\nSettled two.")
+        document.apply(blocks: settled, typography: typography)
+        #expect(cache.nativeBlockCount == 2)
+        for tick in 0..<500 {
+            document.apply(blocks: settled + ChatMarkdown.blocks(from: "Tail \(tick)"), typography: typography)
+        }
+        for tick in 0..<500 {
+            document.apply(blocks: ChatMarkdown.blocks(from: "Only \(tick)"), typography: typography, isRevision: true)
+        }
+        #expect(cache.nativeBlockCount == 2)
+        for block in settled {
+            #expect(cache.hasNativePreparedBlock(
+                for: .init(blockID: block.renderID, styleKey: typography.styleKey, isQuoted: false)))
+        }
+    }
+}
+
+@MainActor
+@Suite("Chat timeline inside SwiftUI", .serialized)
+struct ChatTimelineViewTests {
+    /// A row that self-sizing resizes inside SwiftUI's update keeps drawing its old content: a pending message's status
+    /// line stayed blank under its bubble until something else laid the row out. Rows are applied outside that update.
+    @Test(arguments: [true, false])
+    func aPendingMessagesNewStatusLineIsDrawn(fromModel: Bool) async throws {
+        let entries = ChatTimelineFixture.entries(0..<6)
+        var echo = ChatPendingEcho(id: UUID(), text: "say KIWI", state: .sent)
+        let model = ChatTimelineModel()
+        let builder = ChatRowBuilder()
+        func timeline(revision: Int) async -> ChatTimelineView {
+            let input = ChatTimelineInput(entries: entries, pending: [echo])
+            if fromModel {
+                model.update(conversation: 1, input: input, isReady: true)
+                await model.settled()
+                return ChatTimelineView(timelineModel: model, followRequest: 0, actions: ChatTimelineActions())
+            }
+            let state = ChatTimelineState(
+                generation: 1, revision: revision, rows: await builder.rows(for: input), isReady: true)
+            return ChatTimelineView(state: state, followRequest: 0, actions: ChatTimelineActions())
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        let host = UIHostingController(rootView: await timeline(revision: 1))
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+        func newestCell() throws -> UICollectionViewCell {
+            let list = try #require(Self.list(in: host.view))
+            return try #require(list.visibleCells.filter { !$0.isHidden }.max { $0.frame.maxY < $1.frame.maxY })
+        }
+        let before = try newestCell().bounds.height
+
+        echo.state = .unconfirmed
+        host.rootView = await timeline(revision: 2)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while try newestCell().bounds.height <= before, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let cell = try newestCell()
+        #expect(cell.bounds.height > before)
+        #expect(Self.drawsAnything(in: cell.contentView, bottom: 12))
+    }
+
+    private static func list(in view: UIView) -> ChatCollectionView? {
+        (view as? ChatCollectionView) ?? view.subviews.lazy.compactMap { list(in: $0) }.first
+    }
+
+    /// Whether `view`'s layers hold anything in its bottom `band` points. Rendering a layer lays nothing out.
+    private static func drawsAnything(in view: UIView, bottom band: CGFloat) -> Bool {
+        let width = Int(view.bounds.width.rounded(.up))
+        let height = Int(band)
+        guard width > 0, let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        context.translateBy(x: 0, y: band)
+        context.scaleBy(x: 1, y: -1)
+        context.translateBy(x: 0, y: band - view.bounds.height)
+        view.layer.render(in: context)
+        guard let data = context.data else { return false }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        return (0..<(width * height)).contains { bytes[$0 * 4 + 3] > 0 }
     }
 }
 
@@ -461,6 +814,103 @@ struct ChatTimelineControllerPlanTests {
         let collidedA = ChatTimelineInput(entries: firstVisitEntries, entriesRevision: 99)
         let collidedB = ChatTimelineInput(entries: secondVisitEntries, entriesRevision: 99)
         #expect(collidedA != collidedB)
+    }
+
+    /// With no row to lay out, no layout pass follows to report that the conversation is ready.
+    @MainActor @Test func aConversationThatOnlyBecomesReadyIsReportedWithoutALayoutPass() async throws {
+        var reports = 0
+        let controller = ChatTimelineController(
+            actions: ChatTimelineActions(firstPositionedLayout: { reports += 1 }))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: ChatTimelineFixture.entries(0..<6)))
+        controller.apply(ChatTimelineState(generation: 1, revision: 1, rows: rows, isReady: false))
+        window.layoutIfNeeded()
+        await Task.yield()
+        #expect(reports == 0)
+
+        controller.apply(ChatTimelineState(generation: 1, revision: 2, rows: rows, isReady: true))
+        await Task.yield()
+        #expect(reports == 1)
+    }
+
+    /// An apply put off to a later turn never takes the list back, but a model that starts over is shown.
+    @MainActor @Test func aDeferredStateOlderThanTheOneShownIsDropped() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: ChatTimelineFixture.entries(0..<6)))
+        func state(_ revision: Int, _ count: Int, generation: Int = 1) -> ChatTimelineState {
+            ChatTimelineState(
+                generation: generation, revision: revision, rows: Array(rows.prefix(count)), isReady: true)
+        }
+        func shown() -> Int { controller.collectionView(controller.timeline, numberOfItemsInSection: 0) }
+        controller.apply(state(5, 6))
+        let all = shown()
+        #expect(all > 1)
+        controller.applyUnlessOutdated(state(4, 1))
+        #expect(shown() == all)
+        controller.applyUnlessOutdated(state(1, 1, generation: 2))
+        #expect(shown() == 1)
+        controller.apply(state(0, 6, generation: 2))
+        #expect(shown() > 1)
+    }
+
+    /// An answer that grows while the list is still moving to a message puts the list on that message.
+    @MainActor @Test func aJumpCutShortByAGrowingAnswerLandsOnItsMessage() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let paragraph = "Detailed assistant response paragraph with plenty of lines. "
+        let answer = String(repeating: paragraph, count: 60)
+        func show(lastAnswer: String, revision: Int) async {
+            let entries = [
+                ChatEntry(id: ChatEntryID("u0"), sourceOffset: 0, content: .user(ChatUserMessage(text: "Opening"))),
+                ChatEntry(id: ChatEntryID("a0"), sourceOffset: 100, content: .assistant(ChatAssistantMessage(text: answer))),
+                ChatEntry(id: ChatEntryID("u1"), sourceOffset: 200, content: .user(ChatUserMessage(text: "First prompt"))),
+                ChatEntry(
+                    id: ChatEntryID("a1"), sourceOffset: 300,
+                    content: .assistant(ChatAssistantMessage(text: lastAnswer))),
+            ]
+            model.updateIfNeeded(
+                conversation: 1,
+                input: ChatTimelineInput(entries: entries, entriesRevision: revision),
+                isReady: true)
+            await model.settled()
+            controller.apply(model.state)
+        }
+        await show(lastAnswer: answer, revision: 1)
+        window.layoutIfNeeded()
+
+        let timeline = controller.timeline
+        let target = ChatRowID.entry(ChatEntryID("u1"))
+        controller.scrollToRow(target)
+        #expect(!controller.isFollowing)
+        let inFlight = timeline.contentOffset.y
+
+        await show(lastAnswer: answer + String(repeating: paragraph, count: 20), revision: 2)
+        window.layoutIfNeeded()
+        let landed = timeline.contentOffset.y
+
+        controller.scrollToRow(target)
+        controller.scrollViewDidEndScrollingAnimation(timeline)
+        window.layoutIfNeeded()
+        let destination = timeline.contentOffset.y
+        #expect(abs(inFlight - destination) > 1, "the jump was over before the answer grew")
+        #expect(abs(landed - destination) <= 0.5)
+        #expect(destination > timeline.minOffsetY + 1)
     }
 
     @MainActor @Test func backgroundRoundTripPreservesScrolledUpPositionAcrossKeyboardDropAndMemoryWarning() async throws {

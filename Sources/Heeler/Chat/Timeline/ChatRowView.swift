@@ -58,6 +58,7 @@ struct ChatRowView: View {
             .environment(\.chatImageOpener, actions.imageOpener)
             .environment(\.chatFileOpener, actions.previewFile)
             .environment(\.chatHostLinkOpener, actions.hostLinkOpener)
+            .environment(\.chatMarkdownOffersCopy, false)
     }
 
     @ViewBuilder
@@ -66,17 +67,15 @@ struct ChatRowView: View {
         case .user(let message):
             ChatUserBubble(message: message, precomputedMarked: row.precomputedMarkedText)
         case .assistant(_, let blocks):
-            if !row.precomputedHTMLPaths.isEmpty, let previewFile = actions.previewFile {
-                VStack(alignment: .leading, spacing: 10) {
-                    ChatMarkdownView(blocks: blocks, isMuted: row.isMuted)
+            VStack(alignment: .leading, spacing: 10) {
+                ChatMarkdownView(blocks: blocks, isMuted: row.isMuted)
+                if let previewFile = actions.previewFile {
                     ForEach(row.precomputedHTMLPaths, id: \.self) { path in
                         ChatHTMLPreviewCard(path: path, previews: actions.htmlPreviews) {
                             previewFile(path, nil)
                         }
                     }
                 }
-            } else {
-                ChatMarkdownView(blocks: blocks, isMuted: row.isMuted)
             }
         case .reasoning(let reasoning):
             ChatReasoningRow(reasoning: reasoning, isExpanded: isExpanded) { actions.toggle(row.id) }
@@ -143,14 +142,14 @@ private struct ChatRowAccessibility: ViewModifier {
             if images.isEmpty {
                 content
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(identifier)
+                    .accessibilityIdentifier(row.id.accessibilityIdentifier)
                     .accessibilityAction(named: "Copy") { actions.copy(text) }
                     .accessibilityAction(named: "Select Text") { actions.selectText(text) }
                     .environment(\.chatMarkdownReadsAsOne, true)
             } else {
                 content
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(identifier)
+                    .accessibilityIdentifier(row.id.accessibilityIdentifier)
                     .accessibilityAction(named: "Copy") { actions.copy(text) }
                     .accessibilityAction(named: "Select Text") { actions.selectText(text) }
                     .accessibilityActions { imageActions(images) }
@@ -159,7 +158,7 @@ private struct ChatRowAccessibility: ViewModifier {
         } else {
             content
                 .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(identifier)
+                .accessibilityIdentifier(row.id.accessibilityIdentifier)
         }
     }
 
@@ -174,8 +173,11 @@ private struct ChatRowAccessibility: ViewModifier {
         }
     }
 
-    private var identifier: String {
-        switch row.id {
+}
+
+private extension ChatRowID {
+    var accessibilityIdentifier: String {
+        switch self {
         case .entry(let id): "chat.message.\(id.rawValue)"
         case .pending(let id): "chat.pending.\(id.uuidString)"
         case .olderHistory: "chat.older-status"
@@ -184,6 +186,202 @@ private struct ChatRowAccessibility: ViewModifier {
         case .group(let id): "chat.group.\(id.rawValue)"
         case .liveGroup(let id): "chat.group.live.\(id.rawValue)"
         }
+    }
+}
+
+/// An answer's cell content without SwiftUI: the same column, spacing and
+/// rail as `ChatRowView` around one `ChatMarkdownDocumentUIView`, which
+/// redraws only the blocks a streamed token changed.
+struct ChatMarkdownRowConfiguration: UIContentConfiguration {
+    let row: ChatRow
+    let actions: ChatRowActions
+
+    func makeContentView() -> any UIView & UIContentView {
+        ChatMarkdownRowContentView(self)
+    }
+
+    func updated(for state: any UIConfigurationState) -> ChatMarkdownRowConfiguration { self }
+}
+
+final class ChatMarkdownRowContentView: UIView, UIContentView {
+    private let document = ChatMarkdownDocumentUIView()
+    private let rail = UIView()
+    private var current: ChatMarkdownRowConfiguration
+    /// Resolved from the traits at the first measurement after they change.
+    private var typography: ChatMarkdownNativeTypography?
+    /// The row `document` last drew, whose next revision only adds to it.
+    private var drawnRow: ChatRowID?
+    private var needsDraw = true
+    private var drawnSides: (left: CGFloat, right: CGFloat) = (0, 0)
+
+    init(_ configuration: ChatMarkdownRowConfiguration) {
+        current = configuration
+        super.init(frame: .zero)
+        rail.backgroundColor = UIColor(ChatVisualStyle.reasoningRail)
+        addSubview(document)
+        addSubview(rail)
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
+        registerForTraitChanges([
+            UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
+            ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self, ChatReadingTrait.self,
+        ]) { (self: Self, _: UITraitCollection) in
+            self.typography = nil
+            self.remeasure()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    var configuration: any UIContentConfiguration {
+        get { current }
+        set {
+            guard let next = newValue as? ChatMarkdownRowConfiguration else { return }
+            if next.row.isMuted != current.row.isMuted
+                || (next.actions.previewFile == nil) != (current.actions.previewFile == nil)
+            {
+                typography = nil
+            }
+            current = next
+            needsDraw = true
+            setNeedsLayout()
+        }
+    }
+
+    func supports(_ configuration: any UIContentConfiguration) -> Bool {
+        configuration is ChatMarkdownRowConfiguration
+    }
+
+    override func systemLayoutSizeFitting(
+        _ targetSize: CGSize, withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
+        verticalFittingPriority: UILayoutPriority
+    ) -> CGSize {
+        updateTraitsIfNeeded()
+        drawIfNeeded()
+        let column = column(in: targetSize.width)
+        return CGSize(
+            width: targetSize.width,
+            height: topSpacing + document.resolveLayout(forWidth: column.width - indent).height)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0 else { return }
+        drawIfNeeded()
+        let column = column(in: bounds.width)
+        document.frame = CGRect(
+            x: column.x + indent, y: topSpacing, width: column.width - indent, height: bounds.height - topSpacing)
+        rail.isHidden = !current.row.isNested
+        rail.frame = CGRect(x: column.x + 8.25, y: 0, width: 1.5, height: bounds.height)
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        if sides != drawnSides { remeasure() }
+    }
+
+    private func remeasure() {
+        drawnSides = sides
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    private func drawIfNeeded() {
+        guard needsDraw || typography == nil, case .assistant(_, let blocks) = current.row.content else { return }
+        let actions = current.actions
+        let typography = typography ?? ChatMarkdownNativeTypography(
+            traits: traitCollection, isMuted: current.row.isMuted, canOpenImages: true,
+            canOpenFiles: actions.previewFile != nil)
+        self.typography = typography
+        document.linkActions = linkActions
+        document.apply(
+            blocks: blocks, typography: typography, payloads: current.row.precomputedMarkdown,
+            isRevision: drawnRow == current.row.id)
+        drawnRow = current.row.id
+        needsDraw = false
+    }
+
+    private var linkActions: ChatMarkdownLinkActions {
+        ChatMarkdownLinkActions(
+            imageOpener: current.actions.imageOpener,
+            fileOpener: current.actions.previewFile,
+            hostLinkOpener: current.actions.hostLinkOpener,
+            openURL: { UIApplication.shared.open($0) })
+    }
+
+    private var indent: CGFloat { current.row.isNested ? 20 : 0 }
+
+    private var topSpacing: CGFloat {
+        current.row.topSpacing(
+            in: traitCollection[ChatDensityTrait.self], percent: traitCollection[ChatPercentTrait.self])
+    }
+
+    /// The sides the cell reports: a row keeps clear of those alone
+    /// (`ChatHostingCell.safeAreaInsets`).
+    private var sides: (left: CGFloat, right: CGFloat) {
+        let insets = (superview ?? self).safeAreaInsets
+        return (insets.left, insets.right)
+    }
+
+    /// `chatContentColumn`.
+    private func column(in width: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        let sides = sides
+        let available = max(0, width - sides.left - sides.right)
+        let outer = min(available, ChatTimelineMetrics.maximumContentWidth)
+        let padding = ChatTimelineMetrics.horizontalPadding
+        return (sides.left + (available - outer) / 2 + padding, max(1 + indent, outer - 2 * padding))
+    }
+
+    // MARK: Accessibility
+
+    private var blocks: [ChatMarkdownBlock] {
+        guard case .assistant(_, let blocks) = current.row.content else { return [] }
+        return blocks
+    }
+
+    override var accessibilityIdentifier: String? {
+        get { current.row.id.accessibilityIdentifier }
+        set {}
+    }
+
+    override var accessibilityLabel: String? {
+        get { ChatMarkdownSpeech.label(for: blocks) }
+        set {}
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            guard let text = current.row.copyText else { return nil }
+            let actions = current.actions
+            var built = [
+                UIAccessibilityCustomAction(name: String(localized: "Copy")) { _ in
+                    actions.copy(text)
+                    return true
+                },
+                UIAccessibilityCustomAction(name: String(localized: "Select Text")) { _ in
+                    actions.selectText(text)
+                    return true
+                },
+            ]
+            built += current.row.messageImages.map { image in
+                let name = image.title ?? RemoteHostPath.lastComponent(of: image.path)
+                return UIAccessibilityCustomAction(name: String(localized: "Preview \(name)")) { _ in
+                    actions.imageOpener.open(image.path, image.title)
+                    return true
+                }
+            }
+            built += ChatMarkdownSpeech.innerActions(of: blocks, linkActions: linkActions).map { inner in
+                UIAccessibilityCustomAction(name: inner.name) { _ in
+                    inner.perform()
+                    return true
+                }
+            }
+            return built
+        }
+        set {}
     }
 }
 

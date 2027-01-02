@@ -66,7 +66,6 @@ enum ChatVisualStyle {
     static let inlineCodeInkUIColor = adaptive(light: 0x9A5B13, dark: 0xDCAE6C)
     static let inlineCodeInk = Color(uiColor: inlineCodeInkUIColor)
     static let inlineCodeBackgroundUIColor = adaptive(light: 0xEEECE7, dark: 0x1D1D21)
-    static let inlineCodeBackground = Color(uiColor: inlineCodeBackgroundUIColor)
 
     /// Inset diff card chrome.
     static let diffCardBackgroundUIColor = adaptive(light: 0xFAF9F6, dark: 0x141416)

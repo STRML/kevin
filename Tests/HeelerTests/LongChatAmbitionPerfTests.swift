@@ -334,7 +334,7 @@ struct LongChatAmbitionPerfTests {
         }
     }
 
-    @Test func nativeMarkdownMatchesSwiftUIHeightAndRespondsToDynamicTypeAndCopy() throws {
+    @Test func markdownHeightFollowsWidthAndTextSizeAndItsCopyButtonCopies() throws {
         let richMarkdown = """
             # Architecture Overview
 
@@ -376,41 +376,36 @@ struct LongChatAmbitionPerfTests {
         func measureHeight(
             blocks: [ChatMarkdownBlock],
             width: CGFloat,
-            readsAsOne: Bool,
             size: DynamicTypeSize = .large,
             reading: ChatReadingStyle = .proportional
         ) -> CGFloat {
             let root = ChatMarkdownView(blocks: blocks)
                 .fixedSize(horizontal: false, vertical: true)
-                .environment(\.chatMarkdownReadsAsOne, readsAsOne)
+                .environment(\.chatMarkdownReadsAsOne, true)
                 .environment(\.dynamicTypeSize, size)
                 .environment(\.chatReadingStyle, reading)
             let host = UIHostingController(rootView: root)
             return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
 
-        let nativeLarge = measureHeight(blocks: blocks, width: 358, readsAsOne: true, size: .large)
-        let swiftUILarge = measureHeight(blocks: blocks, width: 358, readsAsOne: false, size: .large)
+        let nativeLarge = measureHeight(blocks: blocks, width: 358, size: .large)
         #expect(nativeLarge > 300)
-        #expect(swiftUILarge > 300)
-        let relativeDelta = abs(nativeLarge - swiftUILarge) / max(1, swiftUILarge)
-        #expect(relativeDelta < 0.12, "native height \(nativeLarge) diverged from SwiftUI height \(swiftUILarge)")
 
         // Narrower width wraps taller; larger Dynamic Type grows substantially.
-        let nativeNarrow = measureHeight(blocks: blocks, width: 260, readsAsOne: true, size: .large)
+        let nativeNarrow = measureHeight(blocks: blocks, width: 260, size: .large)
         #expect(nativeNarrow > nativeLarge)
-        let nativeAX2 = measureHeight(blocks: blocks, width: 358, readsAsOne: true, size: .accessibility2)
+        let nativeAX2 = measureHeight(blocks: blocks, width: 358, size: .accessibility2)
         #expect(nativeAX2 > nativeLarge * 1.25)
 
         // All reading styles lay out cleanly.
         for reading in [ChatReadingStyle.inherited, .proportional, .terminal(.menlo, points: 11)] {
-            let h = measureHeight(blocks: blocks, width: 358, readsAsOne: true, reading: reading)
+            let h = measureHeight(blocks: blocks, width: 358, reading: reading)
             #expect(h > 250)
         }
 
         // Mixed document with a web link uses segmented coalescing cleanly.
         let linkedBlocks = ChatMarkdown.blocks(from: "Intro paragraph.\n\nSee [docs](https://example.com) here.\n\nClosing paragraph.")
-        let linkedHeight = measureHeight(blocks: linkedBlocks, width: 358, readsAsOne: true)
+        let linkedHeight = measureHeight(blocks: linkedBlocks, width: 358)
         #expect(linkedHeight > 40)
 
         // Verify the mounted native view exposes the code-block copy control and copies raw code.
@@ -444,7 +439,7 @@ struct LongChatAmbitionPerfTests {
         #expect(UIPasteboard.general.string?.contains("struct FastPath") == true)
     }
 
-    @Test func nativeMarkdownCellReuseScrollBenchmarkBeatsSwiftUIBaseline() throws {
+    @Test func markdownCellReuseStaysUnderItsCeiling() throws {
         let payloads: [[ChatMarkdownBlock]] = (1...20).map { seed in
             ChatMarkdown.blocks(from: SwarmPerfFixture.body(bytes: 3_000, seed: seed, citing: nil))
         }
@@ -457,48 +452,37 @@ struct LongChatAmbitionPerfTests {
         window.isHidden = false
         window.layoutIfNeeded()
 
-        func measureReuseBatch(readsAsOne: Bool) -> (totalMs: Double, heights: [CGFloat]) {
-            ChatMarkdownRenderCache.shared.removeAll()
-            let cell = UICollectionViewCell(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
-            container.view.addSubview(cell)
-            defer { cell.removeFromSuperview() }
+        ChatMarkdownRenderCache.shared.removeAll()
+        let cell = UICollectionViewCell(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
+        container.view.addSubview(cell)
 
-            var heights: [CGFloat] = []
-            heights.reserveCapacity(payloads.count)
-            let start = ContinuousClock.now
-            for blocks in payloads {
-                cell.contentConfiguration = UIHostingConfiguration {
-                    ChatMarkdownView(blocks: blocks)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, ChatTimelineMetrics.horizontalPadding)
-                        .environment(\.chatMarkdownReadsAsOne, readsAsOne)
-                        .environment(\.chatReadingStyle, .proportional)
-                }
-                .margins(.all, 0)
-                .minSize(width: 0, height: 0)
-                let size = cell.contentView.systemLayoutSizeFitting(
-                    CGSize(width: 390, height: UIView.layoutFittingCompressedSize.height),
-                    withHorizontalFittingPriority: .required,
-                    verticalFittingPriority: .fittingSizeLevel)
-                cell.frame = CGRect(x: 0, y: 0, width: 390, height: size.height)
-                cell.layoutIfNeeded()
-                heights.append(size.height)
+        var heights: [CGFloat] = []
+        heights.reserveCapacity(payloads.count)
+        let start = ContinuousClock.now
+        for blocks in payloads {
+            cell.contentConfiguration = UIHostingConfiguration {
+                ChatMarkdownView(blocks: blocks)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, ChatTimelineMetrics.horizontalPadding)
+                    .environment(\.chatMarkdownReadsAsOne, true)
+                    .environment(\.chatReadingStyle, .proportional)
             }
-            return (Self.elapsedMs(start), heights)
+            .margins(.all, 0)
+            .minSize(width: 0, height: 0)
+            let size = cell.contentView.systemLayoutSizeFitting(
+                CGSize(width: 390, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel)
+            cell.frame = CGRect(x: 0, y: 0, width: 390, height: size.height)
+            cell.layoutIfNeeded()
+            heights.append(size.height)
         }
-
-        let swiftUI = measureReuseBatch(readsAsOne: false)
-        let native = measureReuseBatch(readsAsOne: true)
-        let nativeMean = native.totalMs / Double(payloads.count)
-        let speedup = swiftUI.totalMs / max(0.001, native.totalMs)
+        let totalMs = Self.elapsedMs(start)
+        let meanMs = totalMs / Double(payloads.count)
         print(
-            "TIMING ambition.markdown20x3KB nativeTotalMs=\(String(format: "%.2f", native.totalMs)) "
-                + "nativeMeanMs=\(String(format: "%.2f", nativeMean)) "
-                + "swiftUITotalMs=\(String(format: "%.2f", swiftUI.totalMs)) "
-                + "speedup=\(String(format: "%.2f", speedup))x")
-        #expect(native.heights.count == payloads.count)
-        #expect(native.heights.allSatisfy { $0 > 200 })
-        #expect(nativeMean < 6.0, "native 3 KB markdown cell layout took \(nativeMean) ms/cell")
-        #expect(native.totalMs < swiftUI.totalMs, "native (\(native.totalMs) ms) should beat SwiftUI (\(swiftUI.totalMs) ms)")
+            "TIMING ambition.markdown20x3KB nativeTotalMs=\(String(format: "%.2f", totalMs)) "
+                + "nativeMeanMs=\(String(format: "%.2f", meanMs))")
+        #expect(heights.allSatisfy { $0 > 200 })
+        #expect(meanMs < 6.0, "a 3 KB Markdown cell took \(meanMs) ms to lay out")
     }
 }

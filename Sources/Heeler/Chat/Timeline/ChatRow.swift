@@ -108,6 +108,7 @@ struct ChatRow: Identifiable, Sendable {
         let precomputedInlineDiffs: [String: ChatFileDiff]
         let precomputedMinimumLines: Int?
         let precomputedUserDisplayedBytes: Int?
+        let precomputedMarkdown: [UInt64: ChatMarkdownBlockPayload]
 
         init(
             id: ChatRowID,
@@ -118,7 +119,8 @@ struct ChatRow: Identifiable, Sendable {
             precomputedHTMLPaths: [String],
             precomputedInlineDiffs: [String: ChatFileDiff],
             precomputedMinimumLines: Int?,
-            precomputedUserDisplayedBytes: Int?
+            precomputedUserDisplayedBytes: Int?,
+            precomputedMarkdown: [UInt64: ChatMarkdownBlockPayload]
         ) {
             self.id = id
             self.content = content
@@ -129,6 +131,7 @@ struct ChatRow: Identifiable, Sendable {
             self.precomputedInlineDiffs = precomputedInlineDiffs
             self.precomputedMinimumLines = precomputedMinimumLines
             self.precomputedUserDisplayedBytes = precomputedUserDisplayedBytes
+            self.precomputedMarkdown = precomputedMarkdown
         }
     }
 
@@ -168,6 +171,9 @@ struct ChatRow: Identifiable, Sendable {
     var precomputedMinimumLines: Int? { storage.precomputedMinimumLines }
     /// Pre-computed displayed UTF-8 byte count for user bubbles.
     var precomputedUserDisplayedBytes: Int? { storage.precomputedUserDisplayedBytes }
+    /// What drawing the blocks new to this revision needs, by `renderID`,
+    /// computed off `@MainActor` in `ChatRowBuilder`.
+    var precomputedMarkdown: [UInt64: ChatMarkdownBlockPayload] { storage.precomputedMarkdown }
 
     init(
         id: ChatRowID,
@@ -182,7 +188,8 @@ struct ChatRow: Identifiable, Sendable {
         precomputedHTMLPaths: [String] = [],
         precomputedInlineDiffs: [String: ChatFileDiff] = [:],
         precomputedMinimumLines: Int? = nil,
-        precomputedUserDisplayedBytes: Int? = nil
+        precomputedUserDisplayedBytes: Int? = nil,
+        precomputedMarkdown: [UInt64: ChatMarkdownBlockPayload] = [:]
     ) {
         self.storage = Storage(
             id: id,
@@ -193,7 +200,8 @@ struct ChatRow: Identifiable, Sendable {
             precomputedHTMLPaths: precomputedHTMLPaths,
             precomputedInlineDiffs: precomputedInlineDiffs,
             precomputedMinimumLines: precomputedMinimumLines,
-            precomputedUserDisplayedBytes: precomputedUserDisplayedBytes)
+            precomputedUserDisplayedBytes: precomputedUserDisplayedBytes,
+            precomputedMarkdown: precomputedMarkdown)
         self.topSpacing = topSpacing
         self.followsToolRow = followsToolRow
         self.isNested = isNested
@@ -204,6 +212,15 @@ struct ChatRow: Identifiable, Sendable {
     /// revision, and precomputed metadata).
     func hasSameStorage(as other: ChatRow) -> Bool {
         storage === other.storage
+    }
+
+    /// Whether the row's cell is pure UIKit (`ChatMarkdownRowContentView`)
+    /// rather than hosted SwiftUI: an answer with no page cards under it.
+    var drawsNativeMarkdown: Bool { Self.drawsNativeMarkdown(content, htmlPaths: precomputedHTMLPaths) }
+
+    static func drawsNativeMarkdown(_ content: Content, htmlPaths: [String]) -> Bool {
+        guard case .assistant = content else { return false }
+        return htmlPaths.isEmpty
     }
 
     var seed: ChatRowSeed {

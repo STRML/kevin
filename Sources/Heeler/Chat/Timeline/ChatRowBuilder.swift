@@ -137,7 +137,8 @@ actor ChatRowBuilder {
             var previousContent = rows.last?.content
             let parsed = await parseMissingMarkdown(in: input.entries)
 
-            for entry in input.entries {
+            let firstPrepared = input.entries.count - Self.preparedTailRows
+            for (index, entry) in input.entries.enumerated() {
                 let id = ChatRowID.entry(entry.id)
                 guard seenEntryIDs.insert(id).inserted else {
                     AppLog.event(.warn, .app, "Skipped duplicate Chat row", fields: ["rowID": "\(id)"])
@@ -154,7 +155,7 @@ actor ChatRowBuilder {
                 } else {
                     memo = buildMemo(
                         id: id, source: source, entry: entry, spacing: spacing, existing: existing,
-                        parsed: parsed[entry.id])
+                        parsed: parsed[entry.id], preparesMarkdown: existing != nil || index >= firstPrepared)
                     entryMemos[id] = memo
                 }
                 entryRows.append(memo.row)
@@ -341,10 +342,13 @@ actor ChatRowBuilder {
     }
 
     private static let parallelParseThreshold = 8
+    /// Rows at the end of a full build, where the list opens, whose blocks are
+    /// prepared with them. The rest wait until they scroll into view.
+    private static let preparedTailRows = 8
 
     private func buildMemo(
         id: ChatRowID, source: Source, entry: ChatEntry? = nil, spacing: CGFloat, existing: Memo?,
-        parsed: [ChatMarkdownBlock]? = nil
+        parsed: [ChatMarkdownBlock]? = nil, preparesMarkdown: Bool = true
     ) -> Memo {
         if let existing, existing.topSpacing == spacing, existing.source == source {
             return existing
@@ -358,6 +362,7 @@ actor ChatRowBuilder {
         let inlineDiffs: [String: ChatFileDiff]
         let minimumLines: Int?
         let userDisplayedBytes: Int?
+        let markdown: [UInt64: ChatMarkdownBlockPayload]
         if let existing, existing.source == source {
             markedText = existing.row.precomputedMarkedText
             messageImages = existing.row.precomputedMessageImages ?? []
@@ -365,6 +370,7 @@ actor ChatRowBuilder {
             inlineDiffs = existing.row.precomputedInlineDiffs
             minimumLines = existing.row.precomputedMinimumLines
             userDisplayedBytes = existing.row.precomputedUserDisplayedBytes
+            markdown = existing.row.precomputedMarkdown
         } else {
             markedText = ChatRow.computeMarkedText(for: builtContent)
             messageImages = ChatRow.computeMessageImages(for: builtContent, markedText: markedText)
@@ -372,6 +378,9 @@ actor ChatRowBuilder {
             inlineDiffs = ChatRow.computeInlineDiffs(for: builtContent)
             minimumLines = ChatRow.computeMinimumLines(for: builtContent)
             userDisplayedBytes = ChatRow.computeUserDisplayedBytes(for: builtContent, markedText: markedText)
+            let prepared = existing?.row.drawsNativeMarkdown == true ? existing?.blocks ?? [] : []
+            markdown = preparesMarkdown && ChatRow.drawsNativeMarkdown(builtContent, htmlPaths: htmlPaths)
+                ? Self.payloads(for: blocks, newSince: prepared) : [:]
         }
         let builtRow = ChatRow(
             id: id,
@@ -383,7 +392,8 @@ actor ChatRowBuilder {
             precomputedHTMLPaths: htmlPaths,
             precomputedInlineDiffs: inlineDiffs,
             precomputedMinimumLines: minimumLines,
-            precomputedUserDisplayedBytes: userDisplayedBytes)
+            precomputedUserDisplayedBytes: userDisplayedBytes,
+            precomputedMarkdown: markdown)
         return Memo(
             source: source, entry: entry, topSpacing: spacing, revision: lastRevision,
             blocks: blocks, markdownIncremental: markdownIncremental, row: builtRow)
@@ -428,7 +438,43 @@ actor ChatRowBuilder {
         if let parsed {
             return (parsed, nil)
         }
-        return ChatMarkdown.blocksIncremental(from: text, previousState: old?.markdownIncremental)
+        let (blocks, state) = ChatMarkdown.blocksIncremental(from: text, previousState: old?.markdownIncremental)
+        return reusing(old?.blocks ?? [], in: blocks, state)
+    }
+
+    /// A parse of a grown message, with the leading blocks it left as they
+    /// were swapped for the ones already drawn, whose `renderID` the view
+    /// keeps its measurements and drawing under.
+    private static func reusing(
+        _ old: [ChatMarkdownBlock], in parsed: [ChatMarkdownBlock], _ state: ChatMarkdown.IncrementalState?
+    ) -> ([ChatMarkdownBlock], ChatMarkdown.IncrementalState?) {
+        var blocks = parsed
+        var settled = state?.settledBlocks ?? []
+        var replacedSettled = false
+        for index in 0..<min(old.count, parsed.count) where old[index].renderID != parsed[index].renderID {
+            guard old[index] == parsed[index] else { break }
+            blocks[index] = old[index]
+            if settled.indices.contains(index), settled[index].renderID == parsed[index].renderID {
+                settled[index] = old[index]
+                replacedSettled = true
+            }
+        }
+        guard replacedSettled, let state else { return (blocks, state) }
+        return (
+            blocks,
+            ChatMarkdown.IncrementalState(
+                settledSource: state.settledSource, settledBlocks: settled,
+                blankLineBeforeTail: state.blankLineBeforeTail,
+                usedUnclosedFenceFastPath: state.usedUnclosedFenceFastPath)
+        )
+    }
+
+    private static func payloads(
+        for blocks: [ChatMarkdownBlock], newSince old: [ChatMarkdownBlock]
+    ) -> [UInt64: ChatMarkdownBlockPayload] {
+        var shared = 0
+        while shared < min(blocks.count, old.count), blocks[shared].renderID == old[shared].renderID { shared += 1 }
+        return Dictionary(uniqueKeysWithValues: blocks[shared...].map { ($0.renderID, ChatMarkdownBlockPayload($0)) })
     }
 
     private static func content(for source: Source, blocks: [ChatMarkdownBlock]) -> ChatRow.Content {

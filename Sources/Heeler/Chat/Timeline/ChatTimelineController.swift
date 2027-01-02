@@ -333,6 +333,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private let projectionCache = ChatTimelineProjection.Cache()
     private lazy var collectionView = ChatCollectionView(frame: .zero, collectionViewLayout: layout)
     private var cellRegistration: UICollectionView.CellRegistration<ChatHostingCell, ChatRowID>?
+    /// Rows that draw in UIKit reuse cells among themselves: switching a cell
+    /// between the two kinds throws its content view away.
+    private var markdownCellRegistration: UICollectionView.CellRegistration<ChatHostingCell, ChatRowID>?
     private var applied: ChatTimelineState?
     /// The newest update that arrived while the list was held past its start
     /// or its end, applied once it is back.
@@ -666,31 +669,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             self.timelineModel?.forgetMeasuredHeights(keeping: kept, generation: generation)
         }
 
-        let registration = UICollectionView.CellRegistration<ChatHostingCell, ChatRowID> {
-            [weak self] cell, _, id in
-            guard let self, let row = rowsByID[id] else { return }
-            PerfTrace.count("chat.cell.configure")
-            cellBuilds += 1
-            let configureBegan = ChatHostingCell.configureObserver == nil ? nil : ContinuousClock.now
-            defer {
-                if let configureBegan, let observer = ChatHostingCell.configureObserver {
-                    observer(id, configureBegan.millisecondsUntilNow)
-                }
-            }
-            cell.rowID = id
-            cell.rowRevision = row.revision
-            let isExpanded = expanded.contains(id)
-            let files = expandedFiles[id] ?? []
-            let actions = resolvedRowActions
-            cell.contentConfiguration = UIHostingConfiguration {
-                ChatRowView(row: row, isExpanded: isExpanded, expandedFiles: files, actions: actions)
-                    .modifier(ChatFontDesign())
-            }
-            .margins(.all, 0)
-            .minSize(width: 0, height: 0)
-            cell.backgroundConfiguration = .clear()
+        cellRegistration = UICollectionView.CellRegistration<ChatHostingCell, ChatRowID> { [weak self] cell, _, id in
+            self?.configure(cell, for: id)
         }
-        cellRegistration = registration
+        markdownCellRegistration = UICollectionView.CellRegistration<ChatHostingCell, ChatRowID> { [weak self] cell, _, id in
+            self?.configure(cell, for: id)
+        }
         collectionView.dataSource = self
         gapTap.delegate = self
         gapTap.cancelsTouchesInView = false
@@ -720,6 +704,34 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             (self: Self, _: UITraitCollection) in
             self.handleTrackedTraitChange()
         }
+    }
+
+    private func configure(_ cell: ChatHostingCell, for id: ChatRowID) {
+        guard let row = rowsByID[id] else { return }
+        PerfTrace.count("chat.cell.configure")
+        cellBuilds += 1
+        let configureBegan = ChatHostingCell.configureObserver == nil ? nil : ContinuousClock.now
+        defer {
+            if let configureBegan, let observer = ChatHostingCell.configureObserver {
+                observer(id, configureBegan.millisecondsUntilNow)
+            }
+        }
+        cell.rowID = id
+        cell.rowRevision = row.revision
+        let actions = resolvedRowActions
+        cell.backgroundConfiguration = .clear()
+        if row.drawsNativeMarkdown {
+            cell.contentConfiguration = ChatMarkdownRowConfiguration(row: row, actions: actions)
+            return
+        }
+        let isExpanded = expanded.contains(id)
+        let files = expandedFiles[id] ?? []
+        cell.contentConfiguration = UIHostingConfiguration {
+            ChatRowView(row: row, isExpanded: isExpanded, expandedFiles: files, actions: actions)
+                .modifier(ChatFontDesign())
+        }
+        .margins(.all, 0)
+        .minSize(width: 0, height: 0)
     }
 
     private func handleTrackedTraitChange() {
@@ -882,14 +894,17 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         timelineObservationToken &+= 1
     }
 
-    /// Observes `timelineModel.state` directly while mounted in a window so
-    /// new messages still apply even if SwiftUI stops calling
-    /// `updateUIViewController` after a spurious `onDisappear`.
+    /// Applies `timelineModel`'s rows now and as they change, while mounted in
+    /// a window. SwiftUI takes no part: an update pass that read them
+    /// would run again for every streamed token. Tracking starts in a turn of its
+    /// own, since SwiftUI mounts the list inside a tracked body, which would
+    /// take on whatever was read there.
     private func restartTimelineObservation() {
         stopTimelineObservation()
         guard isViewLoaded, collectionView.window != nil, timelineModel != nil else { return }
+        applyLatestFromModel()
         let token = timelineObservationToken
-        observeTimelineModel(token: token)
+        Task { [weak self] in self?.observeTimelineModel(token: token) }
     }
 
     private func observeTimelineModel(token: Int) {
@@ -897,17 +912,22 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
               collectionView.window != nil,
               let model = timelineModel
         else { return }
-        let latest = withObservationTracking {
-            model.state
+        withObservationTracking {
+            _ = model.state
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.timelineObservationToken == token else { return }
                 self.observeTimelineModel(token: token)
             }
         }
-        if applied?.generation != latest.generation || applied?.revision != latest.revision {
-            apply(latest)
-        }
+        applyLatestFromModel()
+    }
+
+    private func applyLatestFromModel() {
+        guard let latest = timelineModel?.latest,
+            applied?.generation != latest.generation || applied?.revision != latest.revision
+        else { return }
+        apply(latest)
     }
 
     override func viewDidLayoutSubviews() {
@@ -980,6 +1000,18 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     // MARK: Updates
 
+    /// For a caller that puts an apply off to a later turn, when a newer state
+    /// may be in. `apply` itself takes a lower revision: a `ChatTimelineModel`
+    /// that was reset, or another one, counts from the start again.
+    func applyUnlessOutdated(_ state: ChatTimelineState) {
+        if let newest = heldState ?? applied, newest.generation == state.generation,
+            state.revision < newest.revision
+        {
+            return
+        }
+        apply(state)
+    }
+
     func apply(_ state: ChatTimelineState) {
         loadViewIfNeeded()
         guard cellRegistration != nil else { return }
@@ -1012,8 +1044,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         PerfTrace.count("chat.apply.rows", state.rows.count)
         let previous = applied
         let sameGeneration = previous?.generation == state.generation
-        let oldRows: [ChatRowID: ChatRow] = sameGeneration ? rowsByID : [:]
         applied = state
+        var keepsEveryRow = false
         if sameGeneration, let previous, state.rows.count >= previous.rows.count,
             previous.rows.count == allRows.count,
             state.rows.first?.id == previous.rows.first?.id
@@ -1045,6 +1077,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                     }
                 }
             }
+            keepsEveryRow = matchedPrefixIDs
             if !matchedPrefixIDs {
                 allRows = Dictionary(nextRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             }
@@ -1089,7 +1122,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             {
                 layout.seedMeasurements(model.measuredHeights)
             }
-            let projected = projectAllRows(oldRows: [:])
+            let projected = projectAllRows()
             needsInitialEndPreposition = true
             UIView.performWithoutAnimation {
                 commitReload(projected)
@@ -1109,10 +1142,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                         PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
                     }
                     pinToEnd()
-                    if !shownIDs.isEmpty {
-                        PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
-                        pinToEnd()
-                    }
                 }
             }
             forgetMeasurements()
@@ -1131,7 +1160,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             } else {
                 captureAnchor()
             }
-        if activeMessageJumpTarget != nil || isTopJumpAnimating {
+        let cutsJumpShort = activeMessageJumpTarget != nil || isTopJumpAnimating
+        if cutsJumpShort {
             activeMessageJumpTarget = nil
             isTopJumpAnimating = false
             collectionView.setContentOffset(collectionView.contentOffset, animated: false)
@@ -1143,7 +1173,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 return nil
             }
         if !expanded.isEmpty {
-            expanded.formIntersection(allRows.keys)
+            expanded = expanded.filter { allRows[$0] != nil }
         }
         if !expandedFiles.isEmpty {
             expandedFiles = expandedFiles.filter { allRows[$0.key] != nil }
@@ -1162,24 +1192,25 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         let previousShownIDs = shownIDs
         let projectionResult = projectedRowsPreservingReader(
             anchor: anchor,
-            oldRows: oldRows,
             previousOpenLiveGroups: previousOpenLiveGroups)
         let sameStructure = projectionResult.sameStructure
         let changed = PerfTrace.span("chat.apply.changed") { projectionResult.changed }
         PerfTrace.count("chat.apply.changed-rows", changed.count)
-        // The layout still holds the shown rows' last heights.
-        let heightsBefore = rowHeights(changed)
         // A row expanded while it ran may have output now, and one a fold
         // gave back may never have read it. The request waits for this
         // update to finish, since it changes what the list is built from.
-        let revealed = sameStructure ? [] : projectionResult.shownIDs.filter { oldRows[$0] == nil }
+        let revealed = sameStructure ? [] : projectionResult.shownIDs.filter { shownIndexByID[$0] == nil }
         let wanting = (changed + revealed).filter { wantsOutput($0, retrying: false) }
         if !wanting.isEmpty {
             Task { @MainActor [weak self] in
                 for id in wanting { self?.requestOutput(id) }
             }
         }
-        if !sameStructure || !changed.isEmpty {
+        let changesRows = !sameStructure || !changed.isEmpty
+        // A jump cut short still has to reach its row, and only `restore` takes it there.
+        let leavesLayoutToNextPass = changesRows && !previousShownIDs.isEmpty && !cutsJumpShort
+            && keepsPlaceWithoutRestore(anchor, changed: changed, sameStructure: sameStructure)
+        if changesRows {
             let changesOnlyBelowViewport =
                 sameStructure && !latch.isFollowing
                 && changed.allSatisfy { id in
@@ -1199,8 +1230,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                             PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
                         }
                         pinToEnd()
-                        PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
-                        pinToEnd()
                     }
                 } else {
                     // The layout holds the reader's row while the rows change, so
@@ -1212,6 +1241,11 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                         from: previousShownIDs, to: projectionResult, reconfigure: changed)
                     isUpdatingRows = false
                     layout.updateAnchor = nil
+                    if leavesLayoutToNextPass {
+                        scrolledWhileUpdatingRows = false
+                        collectionView.setNeedsLayout()
+                        return
+                    }
                     PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
                     let beforeRestoreY = collectionView.contentOffset.y
                     restore(anchor)
@@ -1234,7 +1268,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 }
             }
         }
-        redrawResizedRows(changed, heightsBefore: heightsBefore)
         if var pending = pendingTopJumpLoad {
             if Self.isLoadingOlderHistory(state) {
                 pending.sawLoading = true
@@ -1259,14 +1292,33 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         if olderPull.phase == .requested, olderRequestHasShown || !Self.offersOlderHistory(state) {
             olderPull.phase = .idle
         }
-        if !sameStructure || state.rows.count < previous.rows.count {
-            forgetMeasurements()
-        }
+        if !keepsEveryRow { forgetMeasurements() }
+        continueTopJumpHoldIfNeeded()
+        // `viewDidLayoutSubviews` reports the rest once the rows are laid out.
+        guard !leavesLayoutToNextPass else { return }
         reportFirstLayoutIfReady()
         requestOlderIfShort()
         noteCollapseAvailability()
         notePreviousMessageAvailability()
-        continueTopJumpHoldIfNeeded()
+    }
+
+    /// Whether the next layout pass alone leaves the reader where they are:
+    /// `ChatCollectionView` pins a following list to its end, and
+    /// `ChatTimelineLayout` holds the row at the top of the screen while rows
+    /// from it down change height.
+    private func keepsPlaceWithoutRestore(
+        _ anchor: ScrollAnchor, changed: [ChatRowID], sameStructure: Bool
+    ) -> Bool {
+        guard collectionView.window != nil, pendingForegroundRestore == nil, !isJumpAnimating else { return false }
+        switch anchor {
+        case .end:
+            return latch.isFollowing
+        case .rows(let rows):
+            guard sameStructure, let top = rows.first(where: { $0.0 != .olderHistory }),
+                let topIndex = shownIndexByID[top.0]
+            else { return false }
+            return changed.allSatisfy { id in shownIndexByID[id].map { $0 >= topIndex } ?? false }
+        }
     }
 
     /// Whether `state`'s Load Earlier row offers a request rather than
@@ -1292,37 +1344,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         return true
     }
 
-    private func rowHeights(_ ids: [ChatRowID]) -> [ChatRowID: CGFloat] {
-        var heights: [ChatRowID: CGFloat] = [:]
-        for id in ids {
-            if let index = layout.index(of: id) { heights[id] = layout.geometry.height(at: index) }
-        }
-        return heights
-    }
-
-    /// Applies arrive inside a SwiftUI update. A reconfigured row that
-    /// self-sizing then resizes there keeps drawing its old content at the
-    /// new size, so a pending message's new status line stayed blank under
-    /// its bubble until something else laid the row out. Laying the hosted
-    /// row out again once the update is over draws what it holds.
-    private func redrawResizedRows(_ ids: [ChatRowID], heightsBefore: [ChatRowID: CGFloat]) {
-        let resized = ids.filter { id in
-            guard let before = heightsBefore[id], let index = layout.index(of: id) else { return false }
-            return abs(layout.geometry.height(at: index) - before) >= 0.5
-        }
-        guard !resized.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            for id in resized {
-                guard let index = layout.index(of: id),
-                    let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0))
-                else { continue }
-                cell.contentView.setNeedsLayout()
-                cell.contentView.layoutIfNeeded()
-            }
-        }
-    }
-
     /// Folds the applied rows as the open headers say, while keeping a live
     /// turn or live tool group open when the reader is actively reading inside
     /// it (`!latch.isFollowing`) as it settles.
@@ -1336,7 +1357,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     private func projectedRowsPreservingReader(
         anchor: ScrollAnchor,
-        oldRows: [ChatRowID: ChatRow],
         previousOpenLiveGroups: [ChatEntryID]
     ) -> ProjectionApplyResult {
         let span = PerfTrace.begin("chat.apply.project")
@@ -1356,27 +1376,24 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             open: &openHeaders,
             isFollowing: latch.isFollowing,
             anchoredIDs: anchoredIDs,
-            previouslyShown: latch.isFollowing ? [] : Set(oldRows.keys),
+            wasShown: { shownIndexByID[$0] != nil },
             previousOpenLiveGroups: previousOpenLiveGroups,
             cache: projectionCache)
-        return updateProjectedState(output, oldRows: oldRows)
+        return updateProjectedState(output)
     }
 
     /// Folds the applied rows as the open headers say, returning the projected
     /// rows ready to commit to `collectionView`.
-    private func projectAllRows(oldRows: [ChatRowID: ChatRow]) -> ProjectionApplyResult {
+    private func projectAllRows() -> ProjectionApplyResult {
         let span = PerfTrace.begin("chat.apply.project")
         defer { PerfTrace.end(span) }
         let output = ChatTimelineProjection.project(
             applied?.rows ?? [], turns: applied?.turns ?? [], precedingTurnEnd: applied?.precedingTurnEnd,
             signals: applied?.signals ?? ChatTurnSignals(), open: openHeaders, cache: projectionCache)
-        return updateProjectedState(output, oldRows: oldRows)
+        return updateProjectedState(output)
     }
 
-    private func updateProjectedState(
-        _ output: ChatTimelineProjection.Output,
-        oldRows: [ChatRowID: ChatRow]
-    ) -> ProjectionApplyResult {
+    private func updateProjectedState(_ output: ChatTimelineProjection.Output) -> ProjectionApplyResult {
         let previousTrajectoryCount = trajectories.count
         let outRows = output.rows
 
@@ -1431,7 +1448,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                     dedupRows.append(row)
                     nextRowsByID[row.id] = row
                     indexMap[row.id] = pos
-                    if let old = oldRows[row.id],
+                    if let old = rowsByID[row.id],
                         !(old.hasSameStorage(as: row) && old.placement == row.placement),
                         old.revision != row.revision || old.placement != row.placement
                     {
@@ -1514,11 +1531,15 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         to result: ProjectionApplyResult,
         reconfigure: [ChatRowID]
     ) {
+        if reconfigure.contains(where: { changesCellKind($0, in: result) }) {
+            commitReload(result)
+            return
+        }
         if result.sameStructure {
             shownRows = result.shownRows
             let paths = reconfigure.compactMap { shownIndexByID[$0].map { IndexPath(item: $0, section: 0) } }
             guard !paths.isEmpty else { return }
-            layout.invalidateEstimatedHeights(for: reconfigure)
+            layout.invalidateEstimatedHeights(for: withoutCells(reconfigure))
             PerfTrace.span("chat.apply.diff") {
                 collectionView.reconfigureItems(at: paths)
             }
@@ -1531,7 +1552,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             shownRows = result.shownRows
             let paths = reconfigure.compactMap { shownIndexByID[$0].map { IndexPath(item: $0, section: 0) } }
             if !paths.isEmpty {
-                layout.invalidateEstimatedHeights(for: reconfigure)
+                layout.invalidateEstimatedHeights(for: withoutCells(reconfigure))
                 PerfTrace.span("chat.apply.diff") { collectionView.reconfigureItems(at: paths) }
             }
         case .reload:
@@ -1547,7 +1568,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 return
             }
             PerfTrace.span("chat.apply.diff") {
-                layout.markReconfigured(reconfigure)
+                layout.markReconfigured(withoutCells(reconfigure))
                 collectionView.performBatchUpdates {
                     self.shownIDs = result.shownIDs
                     self.shownRows = result.shownRows
@@ -1579,6 +1600,21 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 }
             }
         }
+    }
+
+    /// The rows only an estimate can size. One on screen keeps its height until
+    /// its cell measures: guessing in between resizes it twice for one change.
+    private func withoutCells(_ ids: [ChatRowID]) -> [ChatRowID] {
+        ids.filter { id in
+            guard let index = shownIndexByID[id] else { return true }
+            return collectionView.cellForItem(at: IndexPath(item: index, section: 0)) == nil
+        }
+    }
+
+    /// A cell can only be reconfigured through the registration it came from.
+    private func changesCellKind(_ id: ChatRowID, in result: ProjectionApplyResult) -> Bool {
+        guard let before = shownIndexByID[id], let after = result.shownIndexByID[id] else { return false }
+        return shownRows[before].drawsNativeMarkdown != result.shownRows[after].drawsNativeMarkdown
     }
 
     /// Keeps the heights of folded rows too, so opening a fold again lays
@@ -1889,8 +1925,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             disclosures[id] = lastDisclosure
         }
         let previousShownIDs = shownIDs
-        let oldRows = rowsByID
-        let projected = projectAllRows(oldRows: oldRows)
+        let projected = projectAllRows()
         var anchorID = preferred
         var visited: Set<ChatRowID> = []
         while rowsByID[anchorID] == nil, visited.insert(anchorID).inserted, let owner = owners[anchorID] {
@@ -2541,8 +2576,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             openHeaders.insert(id)
         }
         let previousShownIDs = shownIDs
-        let oldRows = rowsByID
-        let projected = projectAllRows(oldRows: oldRows)
+        let previousIndexByID = shownIndexByID
+        let projected = projectAllRows()
         UIView.performWithoutAnimation {
             commitIncrementalUpdate(from: previousShownIDs, to: projected, reconfigure: projected.changed)
             collectionView.layoutIfNeeded()
@@ -2551,7 +2586,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         finishDisclosure(expanding: expanding)
         // Rows expanded before their turn folded read output that arrived
         // while they were away.
-        for revealed in projected.shownIDs where oldRows[revealed] == nil && wantsOutput(revealed, retrying: false) {
+        for revealed in projected.shownIDs where previousIndexByID[revealed] == nil && wantsOutput(revealed, retrying: false) {
             requestOutput(revealed)
         }
         // VoiceOver stays on the header rather than a cell that left.
@@ -2965,11 +3000,13 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     func collectionView(
         _ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
-        guard let cellRegistration, shownIDs.indices.contains(indexPath.item) else {
+        guard let cellRegistration, let markdownCellRegistration, shownIDs.indices.contains(indexPath.item) else {
             return UICollectionViewCell()
         }
+        let id = shownIDs[indexPath.item]
         return collectionView.dequeueConfiguredReusableCell(
-            using: cellRegistration, for: indexPath, item: shownIDs[indexPath.item])
+            using: rowsByID[id]?.drawsNativeMarkdown == true ? markdownCellRegistration : cellRegistration,
+            for: indexPath, item: id)
     }
 
     /// UIKit keeps the cell of a row the list dropped, hidden, for reuse,

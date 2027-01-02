@@ -177,6 +177,52 @@ struct AmbitionMarkdownSurfaceTests {
         #expect(docView.linkURL(at: CGPoint(x: 355, y: 2)) == nil)
     }
 
+    /// A GitHub body or a file preview is read and copied block by block. A
+    /// Chat row has its own menu, so the document inside one offers none.
+    @Test func aMountedDocumentReadsAndCopiesBlockByBlockExceptInsideAChatRow() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        defer { window.isHidden = true }
+        func mount(_ root: some View) throws -> ChatMarkdownDocumentUIView {
+            let host = UIHostingController(rootView: root)
+            window.rootViewController = host
+            window.isHidden = false
+            window.layoutIfNeeded()
+            return try #require(Self.findSubviews(of: ChatMarkdownDocumentUIView.self, in: host.view).first)
+        }
+        func offersCopy(_ document: ChatMarkdownDocumentUIView) -> Bool {
+            document.interactions.contains { $0 is UIEditMenuInteraction }
+                && document.gestureRecognizers?.contains { $0 is UILongPressGestureRecognizer } == true
+        }
+        let blocks = ChatMarkdown.blocks(from: "# Title\n\nSee [docs](https://example.com) here.")
+
+        var opened: [URL] = []
+        let document = try mount(
+            ChatMarkdownView(blocks: blocks)
+                .environment(\.openURL, OpenURLAction { url in
+                    opened.append(url)
+                    return .handled
+                }))
+        let elements = try #require(document.accessibilityElements as? [UIAccessibilityElement])
+        #expect(elements.map(\.accessibilityLabel) == ["Title", "See docs here."])
+        let action = try #require(elements.last?.accessibilityCustomActions?.first)
+        #expect(action.name == "docs")
+        #expect(action.actionHandler?(action) == true)
+        #expect(opened.map(\.absoluteString) == ["https://example.com"])
+        #expect(offersCopy(document))
+        let title = try #require(elements.first).accessibilityFrameInContainerSpace
+        #expect(document.copyText(at: CGPoint(x: title.midX, y: title.midY)) == "Title")
+
+        let plan = ChatRow(
+            id: .entry(ChatEntryID("plan")),
+            content: .plan(ChatPlan(text: "# Title", status: .succeeded), blocks: blocks), revision: 1, topSpacing: 0)
+        let actions = ChatRowActions(
+            toggle: { _ in }, loadOlder: {}, copy: { _ in }, selectText: { _ in }, missingOutputText: "")
+        let hosted = try mount(ChatRowView(row: plan, isExpanded: false, actions: actions))
+        #expect(!offersCopy(hosted))
+    }
+
     @Test func nativeFontPackAddsImageAttachmentOnlyWhenEnabled() throws {
         let blocks = ChatMarkdown.blocks(from: "Open `/var/empty/shot.png` now.")
         let block = try #require(blocks.first)
@@ -184,7 +230,7 @@ struct AmbitionMarkdownSurfaceTests {
 
         let fonts = ChatMarkdownNativeFontPack(typography: Self.makeTypography(canOpenImages: true))
         let withSymbol = fonts.attributedString(
-            for: block.content,
+            runs: ChatMarkdownBlockPayload.runs(of: block.content),
             plainText: block.text,
             hasAnyInlineIntent: block.hasAnyInlineIntent,
             hasAnyLinks: block.hasAnyLinks,
@@ -192,7 +238,7 @@ struct AmbitionMarkdownSurfaceTests {
             baseFont: fonts.body,
             baseColor: .label)
         let withoutSymbol = fonts.attributedString(
-            for: block.content,
+            runs: ChatMarkdownBlockPayload.runs(of: block.content),
             plainText: block.text,
             hasAnyInlineIntent: block.hasAnyInlineIntent,
             hasAnyLinks: block.hasAnyLinks,

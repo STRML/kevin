@@ -2974,7 +2974,7 @@ private struct ChatFloatingTimelineControlsOverlay: View {
     let jumpToLatest: () -> Void
 
     var body: some View {
-        let isReady = timeline.state.isReady
+        let isReady = timeline.isReady
         ZStack(alignment: .bottom) {
             ChatJumpToLatestButton(
                 isVisible: showsTimeline && isReady && !controls.isFollowing,
@@ -3003,14 +3003,13 @@ private struct ChatStickyUserMessageOverlay: View {
     let onTap: (ChatRowID) -> Void
 
     var body: some View {
-        let message = showsTimeline && timeline.state.isReady ? controls.stickyUserMessage : nil
+        let message = showsTimeline && timeline.isReady ? controls.stickyUserMessage : nil
         ChatStickyUserMessageBar(message: message, placement: placement, onTap: onTap)
     }
 }
 
-/// Isolates `ChatTimelineModel.state` observation to the timeline surface and
-/// its loading overlay so streaming text deltas do not re-evaluate
-/// `AgentChatSurfaceView.body` or its Composer / header chrome.
+/// The timeline and its loading overlay. The controller observes the rows
+/// itself, so streamed text re-evaluates no SwiftUI view.
 private struct ChatTimelineBodySlot: View {
     let timeline: ChatTimelineModel
     let syncState: ChatSurfaceSyncState
@@ -3033,10 +3032,8 @@ private struct ChatTimelineBodySlot: View {
     let actions: ChatTimelineActions
 
     var body: some View {
-        let state = timeline.state
         ZStack {
             ChatTimelineView(
-                state: state,
                 timelineModel: timeline,
                 followRequest: syncState.followRequest,
                 collapseRequest: collapseRequest,
@@ -3057,7 +3054,7 @@ private struct ChatTimelineBodySlot: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .opacity(isHidden ? 0 : 1)
             .allowsHitTesting(!isHidden)
-            if showsLoadingRowsOverlay, state.rows.isEmpty {
+            if showsLoadingRowsOverlay, !timeline.hasRows {
                 ProgressView {
                     Text("Loading conversation…")
                         .foregroundStyle(.secondary)
@@ -3070,14 +3067,14 @@ private struct ChatTimelineBodySlot: View {
     }
 }
 
-/// Isolates the cached-sync banner's `timeline.state.rows.isEmpty` observation
+/// Isolates the cached-sync banner's `timeline.hasRows` observation
 /// so live streaming never triggers banner rebuilds in `AgentChatSurfaceView`.
 private struct ChatSyncingCachedBannerSlot: View {
     let timeline: ChatTimelineModel
     let isEligible: Bool
 
     var body: some View {
-        if isEligible, !timeline.state.rows.isEmpty {
+        if isEligible, timeline.hasRows {
             ChatBanner(
                 systemImage: "arrow.triangle.2.circlepath",
                 text: String(localized: "Syncing latest messages…"),

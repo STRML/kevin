@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import UIKit
+import os
 
 @testable import Heeler
 
@@ -145,5 +146,131 @@ struct ChatTimelineControllerPerfTests {
         let low = perEntryEdit[500] ?? 0
         let high = perEntryEdit[4_000] ?? 0
         #expect(high <= low * 1.6 + 0.005, "per entry: \(high) ms at 4,000 against \(low) ms at 500")
+    }
+
+    /// A streamed token costs one layout pass, the one the frame does anyway: applying it lays nothing out. The
+    /// list then follows to its end, or holds the row the reader is on.
+    @Test(arguments: [true, false])
+    func applyingAStreamedTokenLeavesLayoutToTheFrame(following: Bool) async throws {
+        let (controller, window) = try mounted()
+        defer { window.isHidden = true }
+        let timeline = controller.timeline
+        let builder = ChatRowBuilder()
+        var all = Self.entries(60)
+        controller.apply(ChatTimelineState(
+            generation: 1, revision: 1,
+            rows: await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: 1)), isReady: true))
+        window.layoutIfNeeded()
+        if !following {
+            controller.scrollViewWillBeginDragging(timeline)
+            timeline.setContentOffset(CGPoint(x: 0, y: timeline.maxOffsetY - timeline.bounds.height * 0.5), animated: false)
+            controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+            window.layoutIfNeeded()
+        }
+        guard case .assistant(var message) = all[59].content else { return }
+        message.text += "\n\n" + String(repeating: "More of the answer. ", count: 40)
+        all[59].content = .assistant(message)
+        let next = await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: 2))
+        let offset = timeline.contentOffset.y
+        let height = timeline.contentSize.height
+
+        let measured = OSAllocatedUnfairLock(initialState: 0)
+        ChatHostingCell.measureObserver = { _, _ in measured.withLock { $0 += 1 } }
+        defer { ChatHostingCell.measureObserver = nil }
+        controller.apply(ChatTimelineState(generation: 1, revision: 2, rows: next, isReady: true))
+        #expect(measured.withLock { $0 } == 0)
+        window.layoutIfNeeded()
+        #expect(measured.withLock { $0 } > 0)
+        #expect(timeline.contentSize.height > height + 40)
+        #expect(abs(timeline.contentOffset.y - (following ? timeline.maxOffsetY : offset)) < 1)
+    }
+
+    enum StreamedAnswer: String, CaseIterable, CustomTestStringConvertible {
+        case prose, code
+
+        var testDescription: String { rawValue }
+
+        func text(ticks: Int) -> String {
+            let settled = SwarmPerfFixture.body(bytes: 6_000, seed: 4_242, citing: nil)
+            switch self {
+            case .prose:
+                let words = (0..<ticks * 3).map { "streamed `word\($0)`" }.joined(separator: " ")
+                return settled + "\n\nThe answer goes on: " + words
+            case .code:
+                let lines = (0..<80 + ticks).map { "    let value\($0) = compute(\"item \($0)\", scale: \($0) * 2) // step \($0)" }
+                return settled + "\n\n```swift\nfunc run() {\n" + lines.joined(separator: "\n")
+            }
+        }
+    }
+
+    /// One answer growing by a few words or one line of code a tick, as the reader follows it and with the reader
+    /// scrolled up. Drawing is part of a tick: each one commits its transaction. A tick builds no SwiftUI and resizes
+    /// the answer at most once. Hosting it in SwiftUI took 34 to 40 ms a tick where the ceiling below was set.
+    @Test(arguments: StreamedAnswer.allCases, [true, false])
+    func streamingAnAnswerTickByTick(_ answer: StreamedAnswer, following: Bool) async throws {
+        let ticks = 60
+        let (controller, window) = try mounted()
+        defer { window.isHidden = true }
+        let timeline = controller.timeline
+        let builder = ChatRowBuilder()
+        var all = Self.entries(300)
+        let last = all.count - 1
+
+        func rows(tick: Int) async -> [ChatRow] {
+            all[last] = ChatEntry(
+                id: all[last].id, sourceOffset: all[last].sourceOffset,
+                content: .assistant(ChatAssistantMessage(text: answer.text(ticks: tick))))
+            return await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: tick + 1))
+        }
+
+        controller.apply(ChatTimelineState(generation: 1, revision: 1, rows: await rows(tick: 0), isReady: true))
+        window.layoutIfNeeded()
+        if !following {
+            controller.scrollViewWillBeginDragging(timeline)
+            timeline.setContentOffset(CGPoint(x: 0, y: timeline.maxOffsetY - timeline.bounds.height * 0.5), animated: false)
+            controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+            window.layoutIfNeeded()
+        }
+        #expect(controller.isFollowing == following)
+        CATransaction.flush()
+
+        let cachedBefore = ChatMarkdownRenderCache.shared.nativeBlockCount
+        var counted: [String: Int] = [:]
+        PerfTrace.testCountObserver = { name, amount in counted[name.description, default: 0] += amount }
+        defer { PerfTrace.testCountObserver = nil }
+        var build: [Double] = []
+        var main: [Double] = []
+        for tick in 1...ticks {
+            var start = ContinuousClock.now
+            let next = await rows(tick: tick)
+            build.append(Self.elapsed(start))
+            start = ContinuousClock.now
+            controller.apply(ChatTimelineState(generation: 1, revision: tick + 1, rows: next, isReady: true))
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            main.append(Self.elapsed(start))
+            if following {
+                #expect(abs(timeline.contentOffset.y - timeline.maxOffsetY) < 1, "tick \(tick) left the end")
+            }
+        }
+        build.sort()
+        main.sort()
+        func at(_ sorted: [Double], _ share: Double) -> String {
+            String(format: "%.3f", sorted[min(sorted.count - 1, Int(Double(sorted.count) * share))])
+        }
+        print(
+            "TIMING chat.stream answer=\(answer.rawValue) following=\(following) ticks=\(ticks) "
+                + "mainP50Ms=\(at(main, 0.5)) mainP95Ms=\(at(main, 0.95)) mainMaxMs=\(at(main, 1)) "
+                + "buildP50Ms=\(at(build, 0.5)) buildP95Ms=\(at(build, 0.95)) "
+                + "cellConfigures=\(counted["chat.cell.configure", default: 0]) "
+                + "rowBodies=\(counted["ChatRowView.body", default: 0]) "
+                + "markdownBodies=\(counted["ChatMarkdownView.body", default: 0]) "
+                + "resizedRows=\(counted["chat.layout.resized-row", default: 0]) "
+                + "cachedBlocksAdded=\(ChatMarkdownRenderCache.shared.nativeBlockCount - cachedBefore)")
+        #expect(counted["chat.cell.configure", default: 0] == ticks)
+        #expect(counted["ChatRowView.body", default: 0] == 0)
+        #expect(counted["ChatMarkdownView.body", default: 0] == 0)
+        #expect(counted["chat.layout.resized-row", default: 0] <= ticks)
+        #expect(main[ticks / 2] < 25, "a tick took \(main[ticks / 2]) ms")
     }
 }

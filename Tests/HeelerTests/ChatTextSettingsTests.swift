@@ -765,36 +765,46 @@ final class ChatReadingCaptureTests: XCTestCase {
         var width: CGFloat
     }
 
-    /// Each Text publishes its own index space, including the real line breaks
-    /// chosen by CoreText. Keep the blocks separate so a bullet is never counted as prose.
-    private final class Reading {
-        var blocks: [[Line]] = []
+    /// The lines TextKit breaks a paragraph into at `width`, as the document draws them.
+    private func lines(of block: ChatMarkdownBlock, width: CGFloat, reading: ChatReadingStyle) -> [Line] {
+        let traits = UITraitCollection { traits in
+            traits.preferredContentSizeCategory = .large
+            traits[ChatReadingTrait.self] = reading
+        }
+        let typography = ChatMarkdownNativeTypography(traits: traits, isMuted: false, canOpenImages: false, canOpenFiles: false)
+        let prepared = ChatMarkdownNativePreparedBlock.build(
+            from: block, payload: nil, fonts: ChatMarkdownNativeFontPack(typography: typography))
+        guard case .text(let text, _, _) = prepared else { return [] }
+        let storage = NSTextStorage(attributedString: text)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        var lines: [Line] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { rect, used, _, glyphs, _ in
+            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            lines.append(Line(
+                start: characters.location, end: characters.location + characters.length, y: rect.minY, width: used.width))
+        }
+        return lines
     }
 
-    private func mount(_ markdown: String, size: CGSize, reading: ChatReadingStyle, scale: DynamicTypeSize = .large,
-                       includeSession: Bool = false) throws
+    private func document(in view: UIView) -> ChatMarkdownDocumentUIView? {
+        (view as? ChatMarkdownDocumentUIView) ?? view.subviews.lazy.compactMap { self.document(in: $0) }.first
+    }
+
+    private func mount(_ markdown: String, size: CGSize, reading: ChatReadingStyle, includeSession: Bool = false) throws
         -> (window: UIWindow, host: UIView, lines: [[Line]]) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        let report = Reading()
+        let blocks = ChatMarkdown.blocks(from: markdown)
         let padding = ChatTimelineMetrics.horizontalPadding
-        let body = ChatMarkdownView(blocks: ChatMarkdown.blocks(from: markdown))
+        let body = ChatMarkdownView(blocks: blocks)
             .padding(.horizontal, padding)
             .padding(.trailing, 18)
             .environment(\.chatReadingStyle, reading)
-            .environment(\.dynamicTypeSize, scale)
-            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-                let blocks = layouts.map { item -> [Line] in
-                    guard let start = item.layout.flatMap({ $0.flatMap(\.characterIndices) }).min() else { return [] }
-                    return item.layout.compactMap { line -> Line? in
-                        let indices = line.flatMap(\.characterIndices)
-                        guard let low = indices.min(), let high = indices.max() else { return nil }
-                        return Line(start: start.distance(to: low), end: start.distance(to: high) + 1,
-                                    y: line.origin.y, width: line.typographicBounds.width)
-                    }
-                }
-                Color.clear.onAppear { report.blocks = blocks }.onChange(of: blocks) { _, value in report.blocks = value }
-            }
+            .environment(\.dynamicTypeSize, .large)
             .fixedSize(horizontal: false, vertical: true)
         let session = ConsoleAgent(hostID: UUID(), hostName: "MacBook", agent: Agent(
             terminalID: "sample", kind: "claude", title: "Canvas Physics Engine Troubleshooting", status: .working,
@@ -817,13 +827,15 @@ final class ChatReadingCaptureTests: XCTestCase {
         window.rootViewController = host
         window.isHidden = false
         host.view.frame = CGRect(origin: .zero, size: size)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while report.blocks.isEmpty, ContinuousClock.now < deadline {
-            window.layoutIfNeeded()
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.015))
+        window.layoutIfNeeded()
+        let drawn = try XCTUnwrap(document(in: host.view), "Mounted Markdown drew no document")
+        let lines = blocks.map { self.lines(of: $0, width: drawn.bounds.width, reading: reading) }
+        XCTAssertFalse(lines.joined().isEmpty)
+        if blocks.count == 1, let last = lines[0].last, lines[0].count > 1 {
+            let pitch = last.y - lines[0][lines[0].count - 2].y
+            XCTAssertEqual(last.y + pitch, drawn.bounds.height, accuracy: pitch / 2, "The lines read are not the lines drawn")
         }
-        XCTAssertFalse(report.blocks.isEmpty, "Mounted Markdown did not publish line fragments")
-        return (window, host.view, report.blocks)
+        return (window, host.view, lines)
     }
 
     func testCompareMountedChatReadingAtThreeViewports() throws {
