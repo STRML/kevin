@@ -889,6 +889,7 @@ struct AgentDetailView: View {
             if showsTerminal {
                 applyTerminalAccess()
                 if let text = changes?.takePendingInsertion() { insertIntoMessage(text) }
+                if let prompt = changes?.takePendingReviewPrompt() { session.composer.insertIntoDraft(prompt) }
             }
         }
         // Availability can move the surface too: Chat appears once the

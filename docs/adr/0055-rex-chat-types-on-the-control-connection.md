@@ -282,13 +282,12 @@ do the same.
   its open recorded turn, so on a pick it sends the user to the terminal.
   (herdr-core and tmux Hosts check the same turn since ADR 0034's update of
   2026-11-29, but take a pick there.)
-- A dialog Heeler does not recognize gets the generic card, and a Blocked
-  screen with no dialog gets the key pad, as on the other Server Kinds. Their
-  keys answer the screen, not a record, so they take the holder and pick
-  foreground checks and a screen read in the lane that still shows the same
-  unrecognized dialog, or still none, but no check of Chat's conversation,
-  as on herdr-core and tmux. That check could only fail while Chat followed
-  no conversation, and it failed on a stale one though the prompt had not
-  changed. A recognized dialog never takes these keys. One without a single
-  verified request still opens the terminal, with no key pad, and so does a
-  screen that cannot be read through Rex.
+- A dialog Heeler does not recognize gets the generic card, whose keys are
+  bound to that dialog's live fingerprint and take the holder and pick
+  foreground checks plus a same-call screen read in the lane, but no check of
+  Chat's conversation, as on herdr-core and tmux. That check could only fail
+  while Chat followed no conversation, and it failed on a stale one though the
+  prompt had not changed. A recognized dialog never takes these keys. A
+  Blocked screen with no readable dialog, one without a single verified
+  request, or a screen that cannot be read through Rex sends no keys from Chat
+  and opens the terminal instead.

@@ -66,10 +66,14 @@ struct ChatFileCompletion: Equatable, Sendable {
     }
 
     static func insertionText(for path: String) -> String {
-        if path.contains(where: \.isWhitespace) {
-            return "@\"\(path)\" "
+        let sanitized = String(path.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && scalar != "\""
+        })
+        guard !sanitized.isEmpty else { return "" }
+        if sanitized.contains(where: \.isWhitespace) {
+            return "@\"\(sanitized)\" "
         }
-        return "@\(path) "
+        return "@\(sanitized) "
     }
 }
 

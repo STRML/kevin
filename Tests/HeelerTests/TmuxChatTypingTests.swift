@@ -738,6 +738,11 @@ struct TmuxChatTypingTests {
         #expect(await fixture.tmux.status(of: "%0") == "state=idle:app=claude-code:turn=5:blocked=3")
         #expect(await fixture.tmux.ask(of: "%0") == "")
 
+        // The console lists the decline before the next prompt, whose Blocked it could not tell from this one's.
+        try await Fixture.waitUntil("the decline listed") {
+            fixture.console.agents.first?.agent.status != .blocked
+        }
+
         // Reset back to Blocked and verify tools-keyboard Esc also writes idle and clears @heeler-ask.
         await fixture.tmux.setPanes([
             .make(

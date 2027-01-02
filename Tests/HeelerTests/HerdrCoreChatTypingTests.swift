@@ -264,7 +264,7 @@ struct HerdrCoreChatTypingTests {
 
         /// The card of a Chat whose Blocked Agent has shown no dialog for long enough.
         func unreadableCard() async throws -> BlockedCardStore {
-            let card = try await keyPadCard(showing: try HerdrCoreChatTypingTests.paint(readyScreen, modes: ""))
+            let card = try await keyPadCard(showing: try HerdrCoreChatTypingTests.paint("modes-main-plain", modes: ""))
             try await Task.sleep(for: BlockedCardStore.Timing().unreadableAfter)
             await card.refresh()
             #expect(card.content == .unreadable)
@@ -1336,48 +1336,15 @@ struct HerdrCoreChatTypingTests {
         fixture.finish()
     }
 
-    @Test func anUnreadableCardsKeyGoesWhileItsScreenStillShowsNoDialog() async throws {
+    /// A screen with no dialog Kevin reads leaves nothing to check a key against.
+    @Test func anUnreadableCardsKeyPressesNothing() async throws {
         let fixture = try await Fixture(terminal: Self.record(status: "blocked"), modes: "")
         let card = try await fixture.unreadableCard()
-        let (pressing, viewer) = try await fixture.keyWaitingForItsViewer(on: card)
 
-        await fixture.scripted.releaseAttachReplies()
-        await pressing.value
+        await card.sendKeys(["enter"])
 
-        #expect(await fixture.written(on: viewer) == [Self.enter])
-        #expect(card.notice == nil)
-        fixture.finish()
-    }
-
-    /// A card with nothing to read has still told the user there is no dialog.
-    @Test func anUnreadableCardsKeyPressesNothingOnADialogDrawnWhileItsViewerOpened() async throws {
-        let fixture = try await Fixture(terminal: Self.record(status: "blocked"), modes: "")
-        let card = try await fixture.unreadableCard()
-        let (pressing, viewer) = try await fixture.keyWaitingForItsViewer(on: card)
-
-        await fixture.scripted.setAttachPaint(try Self.paint(Self.dialogScreen, modes: ""))
-        await fixture.scripted.releaseAttachReplies()
-        await pressing.value
-
-        #expect(card.notice == BlockedCardStore.changedMessage)
-        _ = await viewer.socket.waitForFrame(channel: viewer.channel, kind: .close)
-        #expect(await fixture.written(on: viewer).isEmpty)
-        fixture.finish()
-    }
-
-    @Test func anUnreadableCardsKeyPressesNothingOnceTheAgentLeavesWhileItsViewerOpens() async throws {
-        let fixture = try await Fixture(terminal: Self.record(status: "blocked"), modes: "")
-        let card = try await fixture.unreadableCard()
-        let (pressing, viewer) = try await fixture.keyWaitingForItsViewer(on: card)
-
-        try await fixture.deliverEvent("foreground", data: Self.foreground(pid: 41, argv: ["bash"]))
-        try await Self.until("the Agent to go") { fixture.console.agents.isEmpty }
-        await fixture.scripted.releaseAttachReplies()
-        await pressing.value
-
-        #expect(card.notice?.contains("no longer holds this terminal") == true, "\(card.notice ?? "")")
-        _ = await viewer.socket.waitForFrame(channel: viewer.channel, kind: .close)
-        #expect(await fixture.written(on: viewer).isEmpty)
+        #expect(card.notice == "Kevin couldn't read the Agent's screen, so nothing was sent.")
+        #expect(await fixture.viewers.isEmpty)
         fixture.finish()
     }
 
@@ -1455,6 +1422,9 @@ private actor NoteDialogPane {
         switch typing {
         case .paste(let text):
             typed.append("paste \(text)")
+            screen = afterPaste
+        case .text(let text):
+            typed.append("text \(text)")
             screen = afterPaste
         case .keys(let keys):
             typed.append("keys \(keys.joined(separator: " "))")

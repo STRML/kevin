@@ -211,7 +211,21 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
 
         if let refusal = await verifying?.refusal() { return .refused(refusal) }
         let pasteStart = clock.now()
-        let paste = TerminalBracketedPaste.encode(text, bracketed: true)
+        let bodyToPaste: String
+        if let shellBody = ChatSendRules.shellCommandBody(in: text),
+           ChatProgram(rawValue: held.agent.kind)?.supportsShellMode == true
+        {
+            switch await write(Data("!".utf8), on: seat) {
+            case .left: break
+            case .notLeft: return .failed(Self.notConnected)
+            case .unknown: return .outcomeUnknown
+            }
+            try? await clock.sleep(.milliseconds(100))
+            bodyToPaste = shellBody
+        } else {
+            bodyToPaste = text
+        }
+        let paste = TerminalBracketedPaste.encode(bodyToPaste, bracketed: true)
         switch await write(paste, on: seat) {
         case .left: break
         case .notLeft: return .failed(Self.notConnected)

@@ -198,7 +198,6 @@ private struct HostFileTextPage: View {
             } else if let blocks = document.markdown, !preview.showsMarkdownSource {
                 ScrollView {
                     ChatMarkdownView(blocks: blocks)
-                        .textSelection(.enabled)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
                         .frame(maxWidth: ReadableColumn.width)

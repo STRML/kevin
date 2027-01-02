@@ -450,6 +450,8 @@ extension CmuxConsoleProjection {
         switch typing {
         case .paste(let text):
             return [.input(attachment, text: text, paste: true)]
+        case .text(let text):
+            return [.input(attachment, text: text, paste: false)]
         case .keys(let names):
             return try names.map { name -> CmuxCommand in
                 guard let input = CmuxPaneAttach.Input.keystroke(name) else {

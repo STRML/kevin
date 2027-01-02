@@ -48,7 +48,7 @@ struct BlockedCardStoreTests {
                 }
                 switch input {
                 case .keys(let keys): await pane.send(keys)
-                case .paste(let text): await pane.paste(text)
+                case .paste(let text), .text(let text): await pane.paste(text)
                 }
             }
             if let prepareRetry { io.prepareAnswerRetry = { await prepareRetry.waitUntilOpen() } }
@@ -4856,7 +4856,7 @@ struct BlockedCardStoreTests {
                     switch typing {
                     case .keys(let keys):
                         await pane.send(keys)
-                    case .paste(let text):
+                    case .paste(let text), .text(let text):
                         await pane.paste(text)
                     }
                 }),

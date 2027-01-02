@@ -1008,6 +1008,7 @@ struct AgentDetailHeaderUsageTests {
                 observedForces.append(force)
                 return .init(state: .available(observedForces.count == 1 ? refreshingReport : settledReport), pluginVersion: nil)
             },
+            cache: nil,
             sleep: { _ in })
         await store.forceRefresh(timeZone: "UTC")
         #expect(observedForces == [true, false])

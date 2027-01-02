@@ -112,7 +112,7 @@ struct CmuxChatTypingTests {
             let sent: [String] =
                 switch input {
                 case .keys(let keys): keys
-                case .paste(let text): [text]
+                case .paste(let text), .text(let text): [text]
                 }
             writes += sent
             if let gate = writeGate {

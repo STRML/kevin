@@ -34,6 +34,7 @@ extension ComposerDeliveryPolicy {
         willReadScreen: @escaping @MainActor () -> Void = {},
         conversation: (@MainActor () -> Int)? = nil,
         cardShown: (@MainActor () -> Bool)? = nil,
+        screenClearedBlocked: (@MainActor () -> Bool)? = nil,
         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) -> ComposerDeliveryPolicy {
         let program = rules.program
@@ -42,7 +43,8 @@ extension ComposerDeliveryPolicy {
             // whatever the Host reports or the screen reads as.
             if cardShown?() == true { return .agentBlocked }
             let reported = activity()
-            if reported == .blocked { return .agentBlocked }
+            let canCheckScreenOverBlocked = program != .codex && screenClearedBlocked?() == true
+            if reported == .blocked, !canCheckScreenOverBlocked { return .agentBlocked }
             // The screen would hold too, but on herdr-core the session
             // check's exec and the read's first paint come first, and
             // the echo showed Sending until they ended. Returning before
@@ -62,7 +64,18 @@ extension ComposerDeliveryPolicy {
             } catch {
                 return .inputNotReady(Self.unreadableScreenReason(error))
             }
-            switch PreSendGate.check(screen, program: program, activity: activity()) {
+            let liveActivity = activity()
+            let effectiveActivity: ChatAgentActivity
+            if liveActivity == .blocked, program != .codex, screenClearedBlocked?() == true {
+                if case .none = BlockedDialogParser.parse(screen, program: program) {
+                    effectiveActivity = .unknown
+                } else {
+                    return .agentBlocked
+                }
+            } else {
+                effectiveActivity = liveActivity
+            }
+            switch PreSendGate.check(screen, program: program, activity: effectiveActivity) {
             case .send:
                 return sendConcern(rules.outgoingText(text), screen).map { .inputNotReady($0) }
             case .holdBlocked:
@@ -105,6 +118,7 @@ extension ComposerDeliveryPolicy {
         policy.conversation = conversation
         policy.droidTarget = droidTarget
         policy.displayedDroidTarget = displayedDroidTarget
+        policy.supportsShellCommand = program.supportsShellMode
         if program.pinsComposerToSession { policy.droidScreen = readScreen; policy.checkedProgram = program }
         return policy
     }

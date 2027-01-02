@@ -819,7 +819,15 @@ struct AgentComposerView<InputReplacement: View>: View {
         // without a picker, such as Claude Code's /clear. The send still
         // reads the input box first, and the terminal is one tap away if
         // the command opens a menu.
-        if store.canSendAnyway {
+        if store.isShellCommandConfirmation {
+            Button("Run Command") {
+                Task { await deliverDraft { await store.sendAnyway(policy: sendPolicy) } }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .accessibilityHint(String(localized: "Types ! to enter shell mode and runs this command in the Agent"))
+            .accessibilityIdentifier("composer.runShellCommand")
+        } else if store.canSendAnyway {
             Button("Send Anyway") {
                 Task { await deliverDraft { await store.sendAnyway(policy: sendPolicy) } }
             }

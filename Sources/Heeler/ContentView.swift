@@ -139,6 +139,10 @@ struct ContentView: View {
         // the Console. Another app's link names its Host by address or name,
         // which the saved Hosts resolve.
         .onOpenURL { url in
+            if ActionQueueWidgetLink.matches(url) {
+                app.console.pendingActionQueueRequestNonce &+= 1
+                return
+            }
             guard let link = AgentActivityLink.target(from: url) else { return }
             app.sceneDirectory.open(
                 link.agent(in: app.hostStore.hosts), preferredSceneID: sceneID)

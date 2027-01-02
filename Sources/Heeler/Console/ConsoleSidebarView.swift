@@ -703,6 +703,9 @@ extension ConsoleView {
         if tab == .agents {
             ToolbarItemGroup(placement: .topBarLeading) {
                 ConsoleTabsMenu(control: tabsControl(selecting: tab)) {
+                    Button("Search Chats", systemImage: "magnifyingglass") {
+                        isShowingCrossTranscriptSearch = true
+                    }
                     Button("Hosts", systemImage: ConsoleTab.hosts.symbol, action: showHosts)
                     if console.isUsageEnabled {
                         Button(ConsoleTab.usage.title, systemImage: ConsoleTab.usage.symbol, action: showUsage)

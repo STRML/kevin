@@ -114,7 +114,32 @@ final class RexComposerSend: CheckedComposerSend {
         else { return .refused(.inputNotReady(Self.notConnected)) }
 
         var pasteStart = clock.now()
-        switch await sendInLane([.paste(text)], on: requests, check: { @MainActor in
+        let bodyToPaste: String
+        if let shellBody = ChatSendRules.shellCommandBody(in: text),
+           ChatProgram(rawValue: held.kind)?.supportsShellMode == true
+        {
+            switch await sendInLane([.text("!")], on: requests, check: { @MainActor in
+                try await self.stillHeld(held, on: requests, in: projection)
+                if route == .chat, !(await self.admitsPick(held, in: projection, verifying: verifying)) {
+                    throw Halt(outcome: .refused(.inputNotReady(AgentChatStore.rexUnconfirmedConversation)))
+                }
+                if let verifying {
+                    if let refusal = await verifying.refusal() { throw Halt(outcome: .refused(refusal)) }
+                    pasteStart = self.clock.now()
+                }
+            }) {
+            case .success(.sent): break
+            case .success(.notSent(let failure)):
+                return failure?.kind == .notFound ? .refused(.inputNotReady(Self.agentEnded)) : .failed(Self.notConnected)
+            case .success(.unknown): return .outcomeUnknown
+            case .failure(let halt): return halt.outcome
+            }
+            try? await clock.sleep(.milliseconds(100))
+            bodyToPaste = shellBody
+        } else {
+            bodyToPaste = text
+        }
+        switch await sendInLane([.paste(bodyToPaste)], on: requests, check: { @MainActor in
             try await self.stillHeld(held, on: requests, in: projection)
             if route == .chat, !(await self.admitsPick(held, in: projection, verifying: verifying)) {
                 throw Halt(outcome: .refused(.inputNotReady(AgentChatStore.rexUnconfirmedConversation)))

@@ -28,6 +28,9 @@ struct BlockedScreenIO: Sendable {
     enum Typing: Sendable {
         case keys([String])
         case paste(String)
+        /// Literal unbracketed text input (e.g. a bare `!` keystroke that
+        /// switches a TUI prompt into shell-command mode).
+        case text(String)
     }
 
     var droidTarget: (@Sendable () async throws -> DroidDialogTarget?)? = nil
@@ -79,6 +82,7 @@ struct BlockedScreenIO: Sendable {
         switch typing {
         case .keys(let keys): try await sendKeys(keys)
         case .paste(let text): try await paste(text)
+        case .text(let text): try await paste(text)
         }
     }
 
@@ -423,7 +427,7 @@ final class BlockedCardStore {
     var replacesComposer: Bool {
         delivery?.request.card != nil
             || content != .none
-            || (activity == .blocked && !answerHandedTurnBack && !agyScreenProvedLiveComposer)
+            || (activity == .blocked && !answerHandedTurnBack && !screenProvedLiveComposer)
             || awaitsFirstUnknownRead
     }
 
@@ -438,10 +442,11 @@ final class BlockedCardStore {
     /// and the focus the answer asks for lands on it. The next status ends
     /// it, and so does another card.
     private var answerHandedTurnBack = false
-    /// Live Antigravity CLI screen proved the input composer is open with no
-    /// interactive dialog, overriding a stale host `.blocked` status so Chat
-    /// never flashes `.unreadable` or hides the Composer.
-    private var agyScreenProvedLiveComposer = false
+    /// Live Antigravity CLI or Claude Code screen proved the input composer is
+    /// open with no interactive dialog, overriding a stale host `.blocked`
+    /// status (such as a prose `k: "ask"` turn summary) so Chat never flashes
+    /// `.unreadable`, hides the Composer, or refuses to submit the user's reply.
+    private(set) var screenProvedLiveComposer = false
     /// EWMA of observed `io.readScreen()` round-trip time so spotty/high-RTT
     /// links scale `expectationWindow` / `confirmationWindow` automatically
     /// while leaving LAN and deterministic test clocks untouched.
@@ -679,7 +684,7 @@ final class BlockedCardStore {
         let readUnknown = readsUnknownTrust
         self.activity = activity
         if answerHandedTurnBack { answerHandedTurnBack = false }
-        if agyScreenProvedLiveComposer { agyScreenProvedLiveComposer = false }
+        if screenProvedLiveComposer { screenProvedLiveComposer = false }
         readsIdleOnce =
             switch program {
             case .agy: (previous == .working || (previous == .blocked && progress == .ready)) && activity == .idle
@@ -1901,7 +1906,7 @@ final class BlockedCardStore {
             guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }
         }
         guard let observation else {
-            if activity == .blocked, content == .none, !isQuiet, !answerHandedTurnBack, !agyScreenProvedLiveComposer {
+            if activity == .blocked, content == .none, !isQuiet, !answerHandedTurnBack, !screenProvedLiveComposer {
                 let note = whyBlocked(on: nil)
                 if note != unreadableNote { unreadableNote = note }
                 display(.unreadable)
@@ -3020,15 +3025,16 @@ final class BlockedCardStore {
         } else {
             false
         }
-        if agyLiveComposerOpen != agyScreenProvedLiveComposer {
-            agyScreenProvedLiveComposer = agyLiveComposerOpen
-        }
         let claudeLiveComposerOpen: Bool = if program == .claude, case .none = observation.result,
             observation.screen.cmuxDialogRead?.showsLiveRows != false
         {
             ClaudeInputBox.locate(in: observation.screen) != nil
         } else {
             false
+        }
+        let liveComposerOpen = agyLiveComposerOpen || claudeLiveComposerOpen
+        if liveComposerOpen != screenProvedLiveComposer {
+            screenProvedLiveComposer = liveComposerOpen
         }
         let next: Content
         var terminalNote: String?
@@ -3238,7 +3244,7 @@ final class BlockedCardStore {
 
     private func clear() {
         visibleClaudeRun = nil
-        if agyScreenProvedLiveComposer { agyScreenProvedLiveComposer = false }
+        if screenProvedLiveComposer { screenProvedLiveComposer = false }
         if content != .none { display(.none) }
         if unreadableNote != nil { unreadableNote = nil }
         if progress != .ready { progress = .ready }

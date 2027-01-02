@@ -95,7 +95,7 @@ final class RexChatTyping: CheckedChatTyping {
             switch typing {
             case .keys(let keys):
                 try await self.press(keys, heldSinceScreenRead: true, pickCheck: .sameForeground, whileShowing: stillShows)
-            case .paste(let text):
+            case .paste(let text), .text(let text):
                 try await self.paste(text, heldSinceScreenRead: true, pickCheck: .sameForeground, whileShowing: stillShows)
             }
         }

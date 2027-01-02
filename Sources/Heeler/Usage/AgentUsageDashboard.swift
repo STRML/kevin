@@ -1013,8 +1013,9 @@ struct AgentUsageActiveSessions: Equatable, Identifiable {
             }
         }
         .sorted { lhs, rhs in
-            let values = [lhs, rhs].map { $0.last30Days.map(metric.value(of:)) ?? -1 }
-            return values[0] == values[1] ? lhs.id < rhs.id : values[0] > values[1]
+            let leftValue = lhs.last30Days.map(metric.value(of:)) ?? -1
+            let rightValue = rhs.last30Days.map(metric.value(of:)) ?? -1
+            return leftValue == rightValue ? lhs.id < rhs.id : leftValue > rightValue
         }
     }
 

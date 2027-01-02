@@ -1088,6 +1088,7 @@ private final class AgyPane: @unchecked Sendable {
             switch typing {
             case .keys(let keys): name = keys.joined(separator: " ")
             case .paste(let text): name = "paste \(text)"
+            case .text(let text): name = "text \(text)"
             }
             log.append(name)
             if let next = answers["\(current): \(name)"] { current = next }

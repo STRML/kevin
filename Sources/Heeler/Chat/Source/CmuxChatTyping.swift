@@ -311,6 +311,12 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                         return .refused(.inputNotReady(hold))
                     }
                     try Task.checkCancellation()
+                    if let shellBody = Self.shellCommandBodyToType(text, before: before) {
+                        didAttemptWrite = true
+                        return await self.sendShellCommand(
+                            shellBody, route: route, on: lease, before: before,
+                            verifying: verifying, current: current)
+                    }
                     let pasted: CmuxChatDelivery
                     state.withheld = nil
                     didAttemptWrite = true
@@ -547,6 +553,153 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             return false
         }
         return await verifying.refusal(staged: text) == nil
+    }
+
+    private static let shellModeSettleWindow: Duration = .milliseconds(1500)
+    private static let shellModeDidNotOpen = String(
+        localized: "Typed !, but the Agent didn't enter shell mode. Check the terminal before trying again.")
+
+    private static func isShellMode(_ screen: ANSIScreen, program: ChatProgram) -> Bool {
+        if case .shellMode = InputBoxStateDetector.detect(screen, program: program) {
+            return true
+        }
+        if program == .agy, AgyScreen(screen).composer?.mode == .bash {
+            return true
+        }
+        return false
+    }
+
+    private static func shellCommandBodyToType(_ text: String, before: CmuxChatSnapshot) -> String? {
+        let program = before.holder.program
+        guard program.supportsShellMode else { return nil }
+        guard !isShellMode(before.screen, program: program) else { return nil }
+        return ChatSendRules.shellCommandBody(in: text)
+    }
+
+    private func readSettlingShellMode(
+        _ lease: CmuxChatAttach,
+        before: CmuxChatSnapshot,
+        since started: ContinuousClock.Instant
+    ) async -> CmuxChatSnapshot? {
+        let program = before.holder.program
+        var read = try? await lease.read()
+        while let current = read,
+              current.holder == before.holder,
+              current.showsLiveRows,
+              !current.blocked,
+              current.bracketedPaste,
+              !Self.isShellMode(current.screen, program: program),
+              clock.now() - started < Self.shellModeSettleWindow
+        {
+            do { try await clock.sleep(.milliseconds(50)) } catch { return nil }
+            read = try? await lease.read()
+        }
+        return read
+    }
+
+    /// Sends a `! <command>` by typing a literal unbracketed `!` keystroke so
+    /// the TUI switches into inline shell mode, pasting the command body, and
+    /// pressing Enter.
+    private func sendShellCommand(
+        _ shellBody: String,
+        route: ComposerRoute,
+        on lease: CmuxChatAttach,
+        before: CmuxChatSnapshot,
+        verifying: ComposerWriteVerification?,
+        current: (@MainActor () -> Bool)?
+    ) async -> CheckedSendOutcome {
+        let program = before.holder.program
+        state.withheld = nil
+        do {
+            let base = Self.unmoved(
+                since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
+            let unmoved: CmuxChatCheck = { sight in
+                try base(sight)
+                if route == .chat, let hold = Self.hardHold(in: sight.screen, program: program) {
+                    throw Refusal(message: hold)
+                }
+            }
+            let typedBang = try await write(.text("!"), on: lease, restingOn: (before.localWrites, unmoved))
+            guard typedBang != .queued else {
+                logSendFailure("queuedShellBang", route: route, snapshot: before)
+                return .refused(.notSubmitted(Self.queuedPaste))
+            }
+        } catch is TypedElsewhere {
+            logSendFailure("typedBeforeShellBang", route: route, snapshot: before)
+            return .refused(.inputNotReady(Self.typedBeforePaste))
+        } catch is ScreenChanged {
+            logSendFailure("screenChangedBeforeShellBang", route: route, snapshot: before)
+            return .refused(.agentBlocked)
+        } catch let error as TerminalAttachInputError {
+            logSendFailure("disconnectedOnShellBang", route: route, snapshot: before, error: error)
+            return .failed(Self.disconnected)
+        } catch let refusal as Refusal {
+            logSendFailure("refusedOnShellBang:\(refusal.message)", route: route, snapshot: before)
+            return .refused(.inputNotReady(refusal.message))
+        } catch {
+            logSendFailure("unknownErrorOnShellBang", route: route, snapshot: before, error: error)
+            return .outcomeUnknown
+        }
+
+        let bangStarted = clock.now()
+        if route == .terminal {
+            try? await clock.sleep(.milliseconds(100))
+        }
+        guard let afterBang = await readSettlingShellMode(lease, before: before, since: bangStarted),
+              afterBang.holder == before.holder,
+              await agentHolds(before.foreground, afterBang.foreground, text: "!" + shellBody, verifying: verifying, current: current),
+              afterBang.showsLiveRows, !afterBang.blocked, afterBang.bracketedPaste, !Task.isCancelled
+        else {
+            logSendFailure("shellModeInterrupted", route: route, snapshot: before)
+            return .refused(.notSubmitted(Self.shellModeDidNotOpen))
+        }
+        if route == .chat, !Self.isShellMode(afterBang.screen, program: program) {
+            logSendFailure("shellModeDidNotOpen", route: route, snapshot: afterBang)
+            return .refused(.notSubmitted(Self.shellModeDidNotOpen))
+        }
+
+        do {
+            let unmoved = Self.unmoved(
+                since: afterBang, needsPasteMode: true, screen: Self.sameDialog(as: afterBang))
+            let pasted = try await write(.paste(shellBody), on: lease, restingOn: (before.localWrites, unmoved))
+            guard pasted != .queued else {
+                logSendFailure("queuedShellBody", route: route, snapshot: afterBang)
+                return .refused(.notSubmitted(Self.queuedPaste))
+            }
+        } catch is TypedElsewhere {
+            logSendFailure("typedBeforeShellBody", route: route, snapshot: afterBang)
+            return .refused(.notSubmitted(Self.typedAfterPaste))
+        } catch let error where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+            logSendFailure("failedOnShellBody", route: route, snapshot: afterBang, error: error)
+            return .refused(.notSubmitted(Self.shellModeDidNotOpen))
+        } catch {
+            logSendFailure("unknownErrorOnShellBody", route: route, snapshot: afterBang, error: error)
+            return .outcomeUnknown
+        }
+
+        try? await clock.sleep(.milliseconds(100))
+        guard let afterPaste = try? await lease.read(),
+              afterPaste.holder == before.holder,
+              afterPaste.showsLiveRows, !afterPaste.blocked, afterPaste.bracketedPaste, !Task.isCancelled
+        else {
+            return .refused(.notSubmitted(Self.typedAfterPaste))
+        }
+        do {
+            let unmoved = Self.unmoved(
+                since: afterPaste, needsPasteMode: true, screen: Self.sameDialog(as: afterPaste))
+            try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
+            state.withheld = nil
+            return .submitted
+        } catch is TypedElsewhere {
+            logSendFailure("typedAfterShellPaste", route: route, snapshot: afterPaste)
+            return .refused(.notSubmitted(Self.typedAfterPaste))
+        } catch let error where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+            logSendFailure("withheldOnShellEnter", route: route, snapshot: afterPaste, error: error)
+            return .refused(.notSubmitted(Self.typedAfterPaste))
+        } catch {
+            logSendFailure("unknownErrorOnShellEnter", route: route, snapshot: afterPaste, error: error)
+            return .outcomeUnknown
+        }
     }
 
     /// What Claude's box should show once `text` is pasted onto the box it

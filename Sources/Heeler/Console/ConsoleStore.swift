@@ -76,6 +76,13 @@ final class ConsoleStore {
     private(set) var hostCoreEnvironmentNotices: [Host.ID: HerdrCoreEnvironmentNotice] = [:]
     /// Why each core Agent reading Unknown does (ADR 0034). No Herdr TUI Agent is here.
     private(set) var coreStatusExplanations: [ConsoleAgent.ID: HerdrCoreStatusExplanation] = [:]
+    @ObservationIgnored let actionQueueWidget = ActionQueueWidgetPublisher()
+    @ObservationIgnored let spotlightIndexer = AgentSpotlightIndexer()
+    @ObservationIgnored private var spotlightIndexTask: Task<Void, Never>?
+    /// Agent selected by a Blocked card's post-answer jump (`BlockedCardStore.nextBlocked`).
+    var pendingBlockedJumpAgentID: ConsoleAgent.ID?
+    /// Requests opening the Action Queue (from Lock Screen widget `kevin://queue`).
+    var pendingActionQueueRequestNonce: UInt64 = 0
     /// The harness configuration edits this device applied (ADR 0033).
     let harnessEdits: HarnessConfigEditStore
     /// First-time prompt to install `agy-project-flag` + shell hook on a POSIX Host
@@ -1058,6 +1065,13 @@ final class ConsoleStore {
         dismissedLaunchNotices.removeHost(hostID)
         clearAcknowledgedHostError(for: hostID)
         composerDrafts.removeDrafts(forHost: hostID)
+        do {
+            try AgentUsageReportCache.standard.remove(hostID)
+        } catch {
+            AppLog.event(
+                .warn, .app, "Failed to remove cached usage report for removed host",
+                fields: ["hostID": hostID.uuidString, "error": "\(error)"])
+        }
         for (id, session) in composerSessions where id.hostID == hostID {
             session.composer.retireDraft()
             session.end()
@@ -2535,6 +2549,25 @@ final class ConsoleStore {
         let store = AgentChatStore(
             agentID: agent.id, agent: rawAgent, program: program, source: source,
             dismissedLaunchNotices: dismissedLaunchNotices, timing: chatTiming, now: chatNow)
+        let sourceAgentID = agent.id
+        store.blocked.nextBlocked = { [weak self] in
+            guard let self else { return nil }
+            guard let next = self.agents.first(where: { $0.id != sourceAgentID && $0.agent.status == .blocked }) else {
+                return nil
+            }
+            let nextStore: AgentChatStore?
+            if let existing = self.chatStores[next.id] {
+                nextStore = existing
+            } else if let nextProgram = ChatProgram(rawValue: next.agent.kind) {
+                nextStore = self.chatStore(for: next, program: nextProgram)
+            } else {
+                nextStore = nil
+            }
+            guard let nextStore else { return nil }
+            return BlockedJumpTarget(store: nextStore.blocked) { [weak self] in
+                self?.pendingBlockedJumpAgentID = next.id
+            }
+        }
         if hostProjection is CmuxConsoleProjection, program == .claude {
             let id = agent.id
             store.blocked.onVisibleClaudeDialogChange = { [weak self, weak store] run in
@@ -5119,6 +5152,13 @@ final class ConsoleStore {
             } else {
                 widgetUsageRefreshes.removeValue(forKey: id)?.task.cancel()
                 agentUsageStores.removeValue(forKey: id)?.invalidate()
+                do {
+                    try AgentUsageReportCache.standard.remove(id)
+                } catch {
+                    AppLog.event(
+                        .warn, .app, "Failed to remove cached usage report after disabling usage",
+                        fields: ["hostID": id.uuidString, "error": "\(error)"])
+                }
             }
         }
     }
@@ -5416,6 +5456,14 @@ final class ConsoleStore {
         }
         hasAgyAgents = nextAgents.contains { $0.agent.kind == ChatProgram.agy.rawValue }
         updateAgentFocusCells(for: nextAgents)
+        publishExternalAgentSurfaces(for: nextAgents)
+    }
+
+    private func publishExternalAgentSurfaces(for snapshot: [ConsoleAgent]) {
+        actionQueueWidget.publish(snapshot)
+        spotlightIndexTask?.cancel()
+        let indexer = spotlightIndexer
+        spotlightIndexTask = Task { await indexer.update(snapshot) }
     }
 
     /// Replaces the rows these Hosts changed where they stand, sorting only
@@ -5456,6 +5504,9 @@ final class ConsoleStore {
             let live = (terminalID: patch.row.agent.terminalID, status: patch.row.agent.status)
             liveFocusByAgent[patch.row.id] = live
             if let cell = agentFocusCells[patch.row.id] { Self.update(cell, to: live) }
+        }
+        if !patches.isEmpty {
+            publishExternalAgentSurfaces(for: agents)
         }
         return true
     }

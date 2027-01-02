@@ -77,7 +77,6 @@ struct GitHubBodyView: View {
         switch piece {
         case .text(let blocks):
             ChatMarkdownView(blocks: blocks)
-                .textSelection(.enabled)
         case .media(let group, _):
             ChatMarkdownIndented(listDepth: group.listDepth, quoteDepth: group.quoteDepth) {
                 GitHubMediaFlow(items: group.items, actions: actions)

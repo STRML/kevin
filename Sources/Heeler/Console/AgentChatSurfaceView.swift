@@ -57,6 +57,7 @@ struct AgentChatSurfaceView: View {
     @State private var collapseRequest = 0
     @State private var jumpToLatestRequest = 0
     @State private var scrollToRowRequest = ChatScrollToRowRequest()
+    @State private var findState = ChatFindState()
     /// Whether this Chat has offered the Workspace terminals drawer
     /// (`edgeHandleReserve`).
     @State private var hasOfferedWorkspaceDrawer = false
@@ -573,12 +574,24 @@ struct AgentChatSurfaceView: View {
             ChatStickyUserMessageOverlay(
                 controls: floatingControls,
                 timeline: activeTimeline,
-                showsTimeline: presentation == .timeline && !hidesConversation && checkAgain == nil,
+                showsTimeline: presentation == .timeline && !hidesConversation && checkAgain == nil && !findState.isPresented,
                 placement: stickyHeaderPlacement,
                 onTap: { rowID in
                     scrollToRowRequest = ChatScrollToRowRequest(
                         nonce: scrollToRowRequest.nonce &+ 1, rowID: rowID)
                 })
+        }
+        .overlay(alignment: .top) {
+            if findState.isPresented {
+                ChatFindBarOverlay(
+                    state: findState,
+                    timeline: activeTimeline,
+                    topPadding: max(statusBarInset, topInset) + 4,
+                    onJump: { rowID in
+                        scrollToRowRequest = ChatScrollToRowRequest(
+                            nonce: scrollToRowRequest.nonce &+ 1, rowID: rowID)
+                    })
+            }
         }
         .agentDetailHiddenNavigationChrome(
             keyboardInset: keyboardInset,
@@ -1155,7 +1168,8 @@ struct AgentChatSurfaceView: View {
             rules: sendRules, activity: agentActivity, readScreen: readAgentScreen, droidTarget: chat?.droidScreen.droidTarget,
             displayedDroidTarget: { [chat] in chat?.displayedDroidTarget }, confirmSession: confirmSession,
             heldSession: heldSession, sendConcern: sendConcern, willReadScreen: registerSends,
-            conversation: conversationStamp, cardShown: { [chat] in chat?.blocked.replacesComposer == true })
+            conversation: conversationStamp, cardShown: { [chat] in chat?.blocked.replacesComposer == true },
+            screenClearedBlocked: { [chat] in chat?.blocked.screenProvedLiveComposer == true })
         policy.sessionWrite = chat?.composerWriteCheck(for: composer)
         if let chat, chat.tracksConversationDraft, !program.pinsComposerToSession {
             policy.shownDraftOwner = { chat.composerSessionID }
@@ -1362,6 +1376,12 @@ struct AgentChatSurfaceView: View {
             prepareKeyboardPresentation: prepareComposerKeyboardPresentation,
             sendPolicy: sendPolicy,
             commandMenu: commands,
+            snippets: terminal.snippets,
+            fileCompletionProvider: { [chat, cwd = agent.agent.cwd] in
+                ChatFilePathExtractor.extractPaths(
+                    from: chat?.conversation.transcript.entries ?? [],
+                    workspaceRoot: cwd)
+            },
             openAgentTerminal: { showAgentTerminal() },
             inputReplacement: blockedCard,
             focusRequest: chat?.blocked.composerFocusRequest ?? 0,
@@ -2567,10 +2587,16 @@ struct AgentChatSurfaceView: View {
     @Environment(\.openAgentDisplay) private var openAgentDisplay
 
     private var backHeaderActions: [AgentDetailHeaderAction] {
-        var actions = [AgentDetailHeaderAction(id: "terminal-font", title: "Terminal font",
-                                               systemImage: useTerminalFont ? "checkmark" : "textformat") {
-            useTerminalFont.toggle()
-        }]
+        var actions = [
+            AgentDetailHeaderAction(id: "find-in-chat", title: "Find in Chat", systemImage: "magnifyingglass") {
+                findState.present()
+                findState.updateRows(activeTimeline.latest.rows)
+            },
+            AgentDetailHeaderAction(id: "terminal-font", title: "Terminal font",
+                                    systemImage: useTerminalFont ? "checkmark" : "textformat") {
+                useTerminalFont.toggle()
+            }
+        ]
         if let openAgentDisplay {
             actions.append(AgentDetailHeaderAction(id: "display", title: "Display", systemImage: "textformat.size",
                                                    perform: { openAgentDisplay() }))
@@ -3630,6 +3656,25 @@ private struct SwitchQuestion: Equatable, Sendable {
     }
 }
 
+private struct ChatFindBarOverlay: View {
+    @Bindable var state: ChatFindState
+    let timeline: ChatTimelineModel
+    let topPadding: CGFloat
+    let onJump: (ChatRowID) -> Void
+
+    var body: some View {
+        ChatFindBar(
+            state: state,
+            rows: { timeline.latest.rows },
+            onJump: onJump)
+        .padding(.top, topPadding)
+        .padding(.horizontal, 12)
+        .onChange(of: timeline.state.revision) { _, _ in
+            state.updateRows(timeline.latest.rows)
+        }
+    }
+}
+
 private struct ClaudeHeadsUpNotice: View {
     let shown: ClaudeHeadsUp.Shown
     let store: BlockedCardStore
@@ -3647,7 +3692,7 @@ private struct ClaudeHeadsUpNotice: View {
                     VStack(alignment: .leading) { actions }
                 }
                 .buttonStyle(.bordered)
-                .disabled(store.headsUpAnswered || shown.localWrites < 0)
+                .disabled(store.headsUpAnswered || shown.localWrites < 0 || store.isDisarmed)
                 if let error { Text(verbatim: error).foregroundStyle(.secondary) }
             }
         }

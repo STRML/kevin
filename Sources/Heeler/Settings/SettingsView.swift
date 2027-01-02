@@ -99,6 +99,8 @@ struct SettingsView: View {
     @State private var chatCacheClears = 0
     @AppStorage(AgentListMessagePreference.key) private var showsLastMessage = AgentListMessagePreference.defaultValue
     @AppStorage(AgentListSwimlanePreference.key) private var showsSwimlanes = AgentListSwimlanePreference.defaultValue
+    @AppStorage(BlockedPostAnswerBehavior.defaultsKey) private var postAnswerBehaviorRaw = BlockedPostAnswerBehavior.stay.rawValue
+    @AppStorage("spotlight.agents.enabled") private var spotlightEnabled = false
 
     static let agentListDestination = SettingsAgentListDestination.fields
     static let overlayNetworksDestination = SettingsOverlayNetworksDestination.networks
@@ -271,6 +273,30 @@ struct SettingsView: View {
                 Toggle("Show last message", isOn: $showsLastMessage)
                 Toggle("Show subagent swimlanes", isOn: $showsSwimlanes)
                     .accessibilityIdentifier("settings.agents.swimlanes")
+                Toggle(
+                    "Jump to next blocked agent after answering",
+                    isOn: Binding(
+                        get: { postAnswerBehaviorRaw == BlockedPostAnswerBehavior.jumpToNextBlocked.rawValue },
+                        set: { jump in
+                            postAnswerBehaviorRaw = (jump ? BlockedPostAnswerBehavior.jumpToNextBlocked : .stay).rawValue
+                        })
+                )
+                .accessibilityIdentifier("settings.agents.jumpToNextBlocked")
+                Toggle(
+                    "Index agents in Spotlight",
+                    isOn: Binding(
+                        get: { spotlightEnabled },
+                        set: { enabled in
+                            spotlightEnabled = enabled
+                            Task {
+                                await console.spotlightIndexer.setEnabled(enabled)
+                                if enabled {
+                                    await console.spotlightIndexer.update(console.agents)
+                                }
+                            }
+                        })
+                )
+                .accessibilityIdentifier("settings.agents.spotlight")
                 Picker("Agent switcher order", selection: Binding(
                     get: { console.switcherOrder }, set: { console.setSwitcherOrder($0) }
                 )) {

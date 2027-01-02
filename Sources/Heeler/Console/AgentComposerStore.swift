@@ -792,22 +792,28 @@ final class AgentComposerStore: ComposerDraftOperations {
 
     private enum SendAnywayAction {
         case unknownCommand(String)
-        case unconfirmedInputBox(admittedCommand: String?)
+        case unconfirmedInputBox(admittedCommand: String?, admittedShellCommand: Bool)
+        case shellCommand
     }
 
-    /// The refusal Send Anyway can override now: either a command outside
-    /// Chat's menu, or an unconfirmed input-box screen check (overlay /
-    /// unrecognized box). Any edit ends the notice, so a refused draft is
-    /// still the text refused; a refused Retry must still be failed. Either
-    /// waits for what Send or Retry would.
+    /// The refusal Send Anyway / Run Command can override now: a command
+    /// outside Chat's menu, an explicit `! <command>` shell command, or an
+    /// unconfirmed input-box screen check (overlay / unrecognized box). Any
+    /// edit ends the notice, so a refused draft is still the text refused; a
+    /// refused Retry must still be failed. Either waits for what Send or Retry
+    /// would.
     private var sendAnywayAction: SendAnywayAction? {
         guard let notice else { return nil }
         let action: SendAnywayAction
         switch notice.refusal {
         case .unknownCommand(let name):
             action = .unknownCommand(name)
+        case .unsafeText where notice.allowsShellCommandRun:
+            action = .shellCommand
         case .unconfirmedInputBox:
-            action = .unconfirmedInputBox(admittedCommand: notice.admittedCommand)
+            action = .unconfirmedInputBox(
+                admittedCommand: notice.admittedCommand,
+                admittedShellCommand: notice.allowsShellCommandRun)
         default:
             return nil
         }
@@ -824,22 +830,36 @@ final class AgentComposerStore: ComposerDraftOperations {
 
     var canSendAnyway: Bool { sendAnywayAction != nil }
 
+    var isShellCommandConfirmation: Bool {
+        if case .shellCommand = sendAnywayAction { return true }
+        return false
+    }
+
     /// Sends a draft, or retries a failed message, refused for a command
-    /// outside the menu or an unconfirmed input-box reading, after the user
-    /// chose to. Every other check on `policy` still applies.
+    /// outside the menu, an explicit `!` shell command, or an unconfirmed
+    /// input-box reading, after the user chose to. Every other check on
+    /// `policy` still applies.
     @discardableResult
     func sendAnyway(policy: ComposerDeliveryPolicy) async -> SendResult {
         guard let action = sendAnywayAction, let notice, notice.route == policy.route else { return .ignored }
         let admitting: ComposerDeliveryPolicy
         let admittedCommand: String?
+        let admittedShellCommand: Bool
         switch action {
         case .unknownCommand(let name):
             admitting = policy.admitting(unknownCommand: name)
             admittedCommand = name
-        case .unconfirmedInputBox(let priorCommand):
-            let base = priorCommand.map { policy.admitting(unknownCommand: $0) } ?? policy
+            admittedShellCommand = false
+        case .shellCommand:
+            admitting = policy.admittingShellCommand()
+            admittedCommand = nil
+            admittedShellCommand = true
+        case .unconfirmedInputBox(let priorCommand, let priorShell):
+            var base = priorCommand.map { policy.admitting(unknownCommand: $0) } ?? policy
+            if priorShell { base = base.admittingShellCommand() }
             admitting = base.admittingUnconfirmedInputBox()
             admittedCommand = priorCommand
+            admittedShellCommand = priorShell
         }
         let result: SendResult
         if let id = notice.retried {
@@ -847,8 +867,9 @@ final class AgentComposerStore: ComposerDraftOperations {
         } else {
             result = await send(policy: admitting)
         }
-        if let admittedCommand, case .refused(.unconfirmedInputBox) = result {
-            self.notice?.admittedCommand = admittedCommand
+        if case .refused(.unconfirmedInputBox) = result {
+            if let admittedCommand { self.notice?.admittedCommand = admittedCommand }
+            if admittedShellCommand { self.notice?.allowsShellCommandRun = true }
         }
         return result
     }
@@ -949,8 +970,19 @@ final class AgentComposerStore: ComposerDraftOperations {
                     "reason": reason,
                     "agentStatus": "\(agentStatus)",
                 ])
+            let refusedText: String = if let retried, let message = messages.first(where: { $0.id == retried }) {
+                message.text
+            } else {
+                composedDraft
+            }
+            let allowsShellCommandRun: Bool = if case .unsafeText = refusal, policy.supportsShellCommand {
+                ChatSendRules.shellCommandBody(in: refusedText) != nil
+            } else {
+                false
+            }
             notice = ComposerNotice(
-                refusal: refusal, route: policy.route, conversation: policy.conversation?(), retried: retried)
+                refusal: refusal, route: policy.route, conversation: policy.conversation?(),
+                retried: retried, allowsShellCommandRun: allowsShellCommandRun)
         } else {
             notice = nil
         }

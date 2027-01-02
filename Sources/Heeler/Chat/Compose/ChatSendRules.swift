@@ -320,6 +320,19 @@ struct ChatSendRules: Sendable {
         return Self.trimmingTrailingWhitespace(body) + " "
     }
 
+    /// Extracts the shell command body from a leading-`!` draft
+    /// (for example `"! ls -la"` -> `"ls -la"`), or nil when the draft does
+    /// not begin with `!`, contains unsafe control scalars, or has no command
+    /// body after `!`.
+    static func shellCommandBody(in draft: String) -> String? {
+        let clean = removingInvisibles(draft)
+        guard TerminalTextSafety.containsOnlySafeScalars(clean) else { return nil }
+        let trimmed = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("!") else { return nil }
+        let body = trimmed.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        return body.isEmpty ? nil : body
+    }
+
     func read(_ draft: String) -> Reading {
         let clean = Self.removingInvisibles(draft)
         let trimmed = clean.trimmingCharacters(in: .whitespacesAndNewlines)

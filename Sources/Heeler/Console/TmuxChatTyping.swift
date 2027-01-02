@@ -157,7 +157,7 @@ final class TmuxChatTyping: CheckedChatTyping {
             guard let self else { throw TransportError.cancelled }
             switch typing {
             case .keys(let keys): try await self.press(keys, heldSinceScreenRead: true, whileShowing: stillShows)
-            case .paste(let text): try await self.paste(text, heldSinceScreenRead: true, whileShowing: stillShows)
+            case .paste(let text), .text(let text): try await self.paste(text, heldSinceScreenRead: true, whileShowing: stillShows)
             }
         }
         screen.recordAnswer = { [weak self] kind in

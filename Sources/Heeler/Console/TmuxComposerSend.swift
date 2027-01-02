@@ -157,7 +157,21 @@ final class TmuxComposerSend: CheckedComposerSend {
 
         if let refusal = await verifying?.refusal() { return .refused(refusal) }
         let pasteStart = clock.now()
-        switch await tmuxSend.paste(text, clock.sleep) {
+        let bodyToPaste: String
+        if let shellBody = ChatSendRules.shellCommandBody(in: text),
+           ChatProgram(rawValue: held.kind)?.supportsShellMode == true
+        {
+            switch await tmuxSend.sendText("!", clock.sleep) {
+            case .left: break
+            case .notLeft: return .failed(Self.notConnected)
+            case .unknown: return .outcomeUnknown
+            }
+            try? await clock.sleep(.milliseconds(100))
+            bodyToPaste = shellBody
+        } else {
+            bodyToPaste = text
+        }
+        switch await tmuxSend.paste(bodyToPaste, clock.sleep) {
         case .left: break
         case .notLeft: return .failed(Self.notConnected)
         case .unknown: return .outcomeUnknown

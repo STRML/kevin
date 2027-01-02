@@ -4768,6 +4768,15 @@ extension ChatProgram {
         }
     }
 
+    /// Whether the program enters inline shell-command mode when a literal `!`
+    /// is typed on an empty prompt.
+    var supportsShellMode: Bool {
+        switch self {
+        case .claude, .codex, .pi, .omp, .grok, .opencode, .agy, .devin: true
+        case .droid, .amp: false
+        }
+    }
+
     /// Whether the Blocked card offers its key pad when herdr reports
     /// Blocked and the screen shows no dialog. OpenCode 2.0.32's prompt
     /// would act on those keys: Up recalls the last prompt for Enter to

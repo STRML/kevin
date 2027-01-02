@@ -417,6 +417,7 @@ actor CrossTranscriptSearchService {
 struct CrossTranscriptSearchView: View {
     let service: CrossTranscriptSearchService
     let hostNames: [UUID: String]
+    var hostFilter: Set<UUID>? = nil
     let onSelect: (CrossTranscriptSearchHit) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -489,7 +490,7 @@ struct CrossTranscriptSearchView: View {
                 isSearching = true
                 try? await Task.sleep(for: .milliseconds(160))
                 guard !Task.isCancelled else { return }
-                let found = await service.search(query: trimmed, hostNames: hostNames)
+                let found = await service.search(query: trimmed, hostFilter: hostFilter, hostNames: hostNames)
                 guard !Task.isCancelled else { return }
                 result = found
                 isSearching = false
