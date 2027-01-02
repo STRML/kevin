@@ -183,7 +183,7 @@ final class ThermalPerfMonitor {
             || cpuPercent >= Self.warnCPUPercentThreshold
         ) ? .warn : .info
 
-        if mainPercent >= 15.0 || thermal != .nominal, let sampler = stackSampler {
+        if Self.samplesMainStack(at: thermal), let sampler = stackSampler {
             Task.detached(priority: .utility) {
                 var burst: [String] = []
                 var seen: Set<String> = []
@@ -209,6 +209,13 @@ final class ThermalPerfMonitor {
             return
         }
         AppLog.event(level, .app, "Perf sample", fields: fields)
+    }
+
+    /// Each stack sample suspends the main thread, so a busy but healthy one,
+    /// as while an answer streams, is never sampled here. `HangWatchdog`
+    /// samples the stalls themselves.
+    static func samplesMainStack(at thermal: ProcessInfo.ThermalState) -> Bool {
+        thermal == .serious || thermal == .critical
     }
 
     private struct ThreadSnapshot: Sendable {

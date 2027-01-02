@@ -213,6 +213,7 @@ enum ChatTimelineProjection {
             }
         }
         coalesceSilentBackgroundSegments(&segments, startIndices: &segmentStartInputIndices)
+        let openByEntry = Self.openByEntry(open)
         var prefixSnapshotRowCount: Int?
         var prefixSnapshotOwners: [ChatRowID: ChatRowID]?
         var prefixSnapshotTrajectories: [Trajectory]?
@@ -244,7 +245,7 @@ enum ChatTimelineProjection {
             if phase == .settled, let cache, let cacheID = segment.head?.id ?? segment.body.first?.id {
                 let key = segmentCacheKey(
                     segment, folds: folds, foldsFinishedTurns: signals.foldsFinishedTurns,
-                    isLive: signals.isLive, open: open)
+                    isLive: signals.isLive, openByEntry: openByEntry)
                 if let hit = cache.lookup(id: cacheID, key: key) {
                     output.rows.append(contentsOf: hit.rows)
                     for (owned, owner) in hit.owners {
@@ -484,7 +485,7 @@ enum ChatTimelineProjection {
         open: inout Set<ChatRowID>,
         isFollowing: Bool,
         anchoredIDs: [ChatRowID],
-        previouslyShown: Set<ChatRowID>,
+        wasShown: (ChatRowID) -> Bool,
         previousOpenLiveGroups: [ChatEntryID],
         cache: Cache? = nil
     ) -> Output {
@@ -493,22 +494,19 @@ enum ChatTimelineProjection {
         guard !isFollowing else { return output }
 
         for _ in 0..<2 {
-            let shownIDs = Set(output.rows.map(\.id))
             var openedAny = false
+            // Only a row the projection hides has an owner.
             for firstID in previousOpenLiveGroups {
-                if !shownIDs.contains(.liveGroup(firstID)),
-                    case .group(let lastID)? = output.owners[.entry(firstID)],
-                    open.insert(.group(lastID)).inserted
-                {
+                if case .group(let lastID)? = output.owners[.entry(firstID)], open.insert(.group(lastID)).inserted {
                     open.remove(.liveGroup(firstID))
                     openedAny = true
                 }
             }
-            for id in anchoredIDs where previouslyShown.contains(id) && !shownIDs.contains(id) {
+            for id in anchoredIDs where wasShown(id) {
                 guard let owner = output.owners[id] else { continue }
                 switch owner {
                 case .turn, .group:
-                    guard !previouslyShown.contains(owner) else { continue }
+                    guard !wasShown(owner) else { continue }
                     if open.insert(owner).inserted {
                         openedAny = true
                     }
@@ -527,8 +525,21 @@ enum ChatTimelineProjection {
         return output
     }
 
+    /// The open headers by the entry each is named after.
+    private static func openByEntry(_ open: Set<ChatRowID>) -> [ChatEntryID: [ChatRowID]] {
+        var headers: [ChatEntryID: [ChatRowID]] = [:]
+        for header in open {
+            switch header {
+            case .turn(let id), .group(let id), .liveGroup(let id): headers[id, default: []].append(header)
+            case .liveTurn, .entry, .pending, .olderHistory: break
+            }
+        }
+        return headers
+    }
+
     private static func segmentCacheKey(
-        _ segment: Segment, folds: Bool, foldsFinishedTurns: Bool, isLive: Bool, open: Set<ChatRowID>
+        _ segment: Segment, folds: Bool, foldsFinishedTurns: Bool, isLive: Bool,
+        openByEntry: [ChatEntryID: [ChatRowID]]
     ) -> Cache.Key {
         var hasher = Hasher()
         if let head = segment.head {
@@ -551,19 +562,10 @@ enum ChatTimelineProjection {
         hasher.combine(segment.precedingEnd?.duration)
 
         var segmentOpen: Set<ChatRowID> = []
-        if !open.isEmpty {
-            let entryIDs = Set(segment.body.compactMap { row -> ChatEntryID? in
-                if case .entry(let id) = row.id { return id }
-                return nil
-            })
-            for header in open {
-                switch header {
-                case .turn(let id), .group(let id), .liveGroup(let id):
-                    if entryIDs.contains(id) {
-                        segmentOpen.insert(header)
-                    }
-                default:
-                    break
+        if !openByEntry.isEmpty {
+            for row in segment.body {
+                if case .entry(let id) = row.id, let headers = openByEntry[id] {
+                    segmentOpen.formUnion(headers)
                 }
             }
         }

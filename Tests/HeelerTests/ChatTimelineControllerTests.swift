@@ -1,7 +1,10 @@
 import CoreGraphics
 import Foundation
+import Observation
+import SwiftUI
 import Testing
 import UIKit
+import os
 
 @testable import Heeler
 
@@ -59,6 +62,33 @@ struct ChatTimelineModelTests {
         #expect(!model.state.isReady)
     }
 
+    @Test func aStreamedTokenInvalidatesReadersOfTheRowsButNotOfReadiness() async {
+        let model = ChatTimelineModel()
+        var entries = ChatTimelineFixture.entries(0..<3)
+        model.update(conversation: 1, input: ChatTimelineInput(entries: entries), isReady: true)
+        await model.settled()
+        #expect(model.isReady && model.hasRows)
+
+        let chrome = OSAllocatedUnfairLock(initialState: 0)
+        let rows = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = (model.isReady, model.hasRows, model.latest.revision)
+        } onChange: {
+            chrome.withLock { $0 += 1 }
+        }
+        withObservationTracking { _ = model.state } onChange: { rows.withLock { $0 += 1 } }
+
+        entries[2].content = .assistant(ChatAssistantMessage(text: "Answer 2, a token longer."))
+        model.update(conversation: 1, input: ChatTimelineInput(entries: entries), isReady: true)
+        await model.settled()
+        #expect(rows.withLock { $0 } == 1)
+        #expect(chrome.withLock { $0 } == 0)
+
+        model.reset()
+        #expect(!model.isReady && !model.hasRows)
+        #expect(chrome.withLock { $0 } == 1)
+    }
+
     @Test func updateIfNeededSkipsIdenticalRequestAndUpdatesSignalsSynchronously() async {
         let model = ChatTimelineModel()
         let entries = ChatTimelineFixture.entries(0..<3)
@@ -114,6 +144,46 @@ struct ChatRowBuilderTests {
         }
         #expect(source.hasSuffix("Edited."))
         #expect(!blocks.isEmpty)
+    }
+
+    /// A streamed token changes one block: the others keep the identity the
+    /// view draws and measures them under, even where the parser cannot settle
+    /// them yet, and only the changed one comes with a payload to draw.
+    @Test(arguments: ["- item one\n- item `two`\n- item thr", "First.\n\nSecond `code`.\n\n```swift\nlet a = 1"])
+    func aStreamedTokenKeepsEveryBlockItLeftAloneAndPreparesTheOneItChanged(_ text: String) async throws {
+        let builder = ChatRowBuilder()
+        func row(_ text: String, _ revision: Int) async throws -> ChatRow {
+            let entry = ChatEntry(
+                id: ChatEntryID("a"), sourceOffset: 0, content: .assistant(ChatAssistantMessage(text: text)))
+            let rows = await builder.rows(for: ChatTimelineInput(entries: [entry], entriesRevision: revision))
+            return try #require(rows.first)
+        }
+        func blocks(_ row: ChatRow) throws -> [ChatMarkdownBlock] {
+            guard case .assistant(_, let blocks) = row.content else { throw CancellationError() }
+            return blocks
+        }
+        let first = try await row(text, 1)
+        let before = try blocks(first)
+        #expect(Set(first.precomputedMarkdown.keys) == Set(before.map(\.renderID)))
+
+        let second = try await row(text + "4", 2)
+        let after = try blocks(second)
+        #expect(after == ChatMarkdown.blocks(from: text + "4"))
+        #expect(after.dropLast().map(\.renderID) == before.dropLast().map(\.renderID))
+        let changed = try #require(after.last)
+        #expect(changed.renderID != before.last?.renderID)
+        #expect(Array(second.precomputedMarkdown.keys) == [changed.renderID])
+    }
+
+    @Test func aFullBuildPreparesOnlyTheRowsTheListOpensOn() async {
+        let entries = (0..<40).map { index in
+            ChatEntry(
+                id: ChatEntryID("a\(index)"), sourceOffset: UInt64(index),
+                content: .assistant(ChatAssistantMessage(text: "Answer `\(index)`.")))
+        }
+        let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: entries))
+        let prepared = rows.indices.filter { !rows[$0].precomputedMarkdown.isEmpty }
+        #expect(prepared == Array(32..<40))
     }
 
     @Test func aRowWhoseSpacingChangesIsANewRevision() async {
@@ -189,6 +259,152 @@ struct ChatRowViewTests {
         let sameRevA = ChatTimelineInput(entries: [user], entriesRevision: 7)
         let sameRevB = ChatTimelineInput(entries: [user], entriesRevision: 7)
         #expect(sameRevA == sameRevB)
+    }
+}
+
+/// An answer drawn in UIKit takes the place of the same row in SwiftUI, so it has to measure and read the same.
+@MainActor
+@Suite("Chat Markdown row without SwiftUI", .serialized)
+struct ChatMarkdownRowTests {
+    private static let source = """
+        # Title
+
+        A paragraph with `code`, **strong** text and [a link](https://example.com) that wraps over a few lines.
+
+        - [ ] Open task
+        - [x] Done task with [docs](https://example.org/docs)
+          1. Nested
+
+        > Quoted text
+
+        ```swift
+        let value = 1
+        ```
+
+        | Name | Value |
+        | --- | --- |
+        | Route | exec |
+        """
+
+    private static func row(isNested: Bool = false, isMuted: Bool = false, text: String = source) -> ChatRow {
+        ChatRow(
+            id: .entry(ChatEntryID("a")), content: .assistant(source: text, blocks: ChatMarkdown.blocks(from: text)),
+            revision: 1, topSpacing: 12, isNested: isNested, isMuted: isMuted)
+    }
+
+    private static func actions(copy: @escaping @MainActor (String) -> Void = { _ in }) -> ChatRowActions {
+        ChatRowActions(
+            toggle: { _ in }, loadOlder: {}, copy: copy, selectText: { _ in }, missingOutputText: "",
+            previewFile: { _, _ in })
+    }
+
+    /// The cell's content on a window under `traits`, as the timeline sets them.
+    private func mounted(
+        _ content: any UIContentConfiguration, width: CGFloat, traits: (UIViewController) -> Void
+    ) throws -> (UIView, UIWindow) {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        traits(host)
+        let view = content.makeContentView()
+        host.view.addSubview(view)
+        view.frame = CGRect(x: 0, y: 200, width: width, height: 100)
+        window.updateTraitsIfNeeded()
+        window.layoutIfNeeded()
+        return (view, window)
+    }
+
+    private func height(of view: UIView, width: CGFloat) -> CGFloat {
+        view.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        ).height
+    }
+
+    struct Shape: Sendable {
+        let width: CGFloat
+        let isNested: Bool
+        let size: DynamicTypeSize
+    }
+
+    @Test(arguments: [
+        Shape(width: 390, isNested: false, size: .large), Shape(width: 390, isNested: true, size: .accessibility2),
+        Shape(width: 744, isNested: true, size: .large), Shape(width: 1_180, isNested: false, size: .xxxLarge),
+    ])
+    func theUIKitRowIsAsTallAsTheSwiftUIOne(_ shape: Shape) throws {
+        for reading in [ChatReadingStyle.inherited, .proportional] {
+            let row = Self.row(isNested: shape.isNested, isMuted: shape.isNested)
+            let set: (UIViewController) -> Void = { host in
+                host.traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(shape.size)
+                host.traitOverrides[ChatReadingTrait.self] = reading
+                host.traitOverrides[ChatPercentTrait.self] = 110
+            }
+            let (native, nativeWindow) = try mounted(
+                ChatMarkdownRowConfiguration(row: row, actions: Self.actions()), width: shape.width, traits: set)
+            defer { nativeWindow.isHidden = true }
+            let hosted = UIHostingConfiguration {
+                ChatRowView(row: row, isExpanded: false, actions: Self.actions()).modifier(ChatFontDesign())
+            }
+            .margins(.all, 0)
+            .minSize(width: 0, height: 0)
+            let (swiftUI, swiftUIWindow) = try mounted(hosted, width: shape.width, traits: set)
+            defer { swiftUIWindow.isHidden = true }
+
+            let expected = height(of: swiftUI, width: shape.width)
+            #expect(expected > 200)
+            #expect(abs(height(of: native, width: shape.width) - expected) <= 1, "\(reading) in \(shape)")
+        }
+    }
+
+    @Test func aTextSizeChangeReachesARowAlreadyDrawn() throws {
+        let (view, window) = try mounted(
+            ChatMarkdownRowConfiguration(row: Self.row(), actions: Self.actions()), width: 390, traits: { _ in })
+        defer { window.isHidden = true }
+        let before = height(of: view, width: 390)
+        window.rootViewController?.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        #expect(height(of: view, width: 390) > before * 1.3)
+    }
+
+    @Test func voiceOverReadsTheRowAsOneElementWithItsActions() throws {
+        var copied: [String] = []
+        let row = Self.row()
+        let view = ChatMarkdownRowConfiguration(row: row, actions: Self.actions { copied.append($0) }).makeContentView()
+        #expect(view.isAccessibilityElement)
+        #expect(view.accessibilityIdentifier == "chat.message.a")
+        let label = try #require(view.accessibilityLabel)
+        for spoken in ["Title", "Unchecked, Open task", "Checked, Done task with docs", "swift, let value = 1", "Name, Route, Value, exec"] {
+            #expect(label.contains(spoken), "\(label) leaves out \(spoken)")
+        }
+        let actions = try #require(view.accessibilityCustomActions)
+        #expect(actions.map(\.name) == ["Copy", "Select Text", "a link", "docs", "Copy code"])
+        #expect(actions.first?.actionHandler?(actions[0]) == true)
+        #expect(copied == [Self.source])
+    }
+
+    /// What a streamed answer's tail looks like between tokens never enters the shared cache, where it would push
+    /// out the settled blocks the reader scrolls back to.
+    @Test func aStreamedAnswerLeavesTheSharedBlocksAlone() throws {
+        let cache = ChatMarkdownRenderCache.shared
+        cache.removeAll()
+        let document = ChatMarkdownDocumentUIView(frame: CGRect(x: 0, y: 0, width: 360, height: 400))
+        let typography = ChatMarkdownNativeTypography(
+            traits: .current, isMuted: false, canOpenImages: true, canOpenFiles: true)
+        let settled = ChatMarkdown.blocks(from: "Settled one.\n\nSettled two.")
+        document.apply(blocks: settled, typography: typography)
+        #expect(cache.nativeBlockCount == 2)
+        for tick in 0..<500 {
+            document.apply(blocks: settled + ChatMarkdown.blocks(from: "Tail \(tick)"), typography: typography)
+        }
+        for tick in 0..<500 {
+            document.apply(blocks: ChatMarkdown.blocks(from: "Only \(tick)"), typography: typography, isRevision: true)
+        }
+        #expect(cache.nativeBlockCount == 2)
+        for block in settled {
+            #expect(cache.hasNativePreparedBlock(
+                for: .init(blockID: block.renderID, styleKey: typography.styleKey, isQuoted: false)))
+        }
     }
 }
 

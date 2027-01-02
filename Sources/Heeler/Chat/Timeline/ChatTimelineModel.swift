@@ -8,7 +8,18 @@ import Observation
 @MainActor
 @Observable
 final class ChatTimelineModel {
-    private(set) var state = ChatTimelineState.empty
+    /// What the timeline shows. Reading it observes every streamed token;
+    /// `latest` reads the same value without observing.
+    var state: ChatTimelineState {
+        access(keyPath: \.state)
+        return latest
+    }
+
+    @ObservationIgnored private(set) var latest = ChatTimelineState.empty
+    /// `state.isReady` and whether it has rows, for chrome that must not
+    /// re-evaluate with every token.
+    private(set) var isReady = false
+    private(set) var hasRows = false
 
     private struct Request: Equatable {
         let conversation: Int
@@ -45,13 +56,13 @@ final class ChatTimelineModel {
             signals: signals, isReady: isReady)
         latestRequest = request
         if worker == nil, waiting == nil, self.conversation == conversation, builtInput == input {
-            var next = state
+            var next = latest
             next.revision += 1
             next.turns = turns
             next.precedingTurnEnd = precedingTurnEnd
             next.signals = signals
             next.isReady = next.isReady || isReady
-            state = next
+            publish(next)
             return
         }
         waiting = request
@@ -80,7 +91,7 @@ final class ChatTimelineModel {
         {
             if worker != nil || waiting != nil {
                 if !isReady || latest.isReady { return }
-            } else if !isReady || state.isReady {
+            } else if !isReady || self.latest.isReady {
                 return
             }
         }
@@ -90,7 +101,7 @@ final class ChatTimelineModel {
     }
 
     func recordMeasuredHeight(_ height: ChatMeasuredHeight, for id: ChatRowID, generation: Int) {
-        guard generation == state.generation else { return }
+        guard generation == latest.generation else { return }
         if measuredConversationGeneration != generation {
             measuredConversationGeneration = generation
             measuredHeights.removeAll()
@@ -116,7 +127,13 @@ final class ChatTimelineModel {
         measuredHeights.removeAll()
         measuredConversationGeneration = nil
         builder = ChatRowBuilder()
-        state = .empty
+        publish(.empty)
+    }
+
+    private func publish(_ next: ChatTimelineState) {
+        withMutation(keyPath: \.state) { latest = next }
+        if isReady != next.isReady { isReady = next.isReady }
+        if hasRows == next.rows.isEmpty { hasRows = !next.rows.isEmpty }
     }
 
     /// Resolves once every request so far is published, for tests.
@@ -133,7 +150,7 @@ final class ChatTimelineModel {
             let rows = await builder.rows(for: request.input)
             PerfTrace.endInterval(build, "rows=\(rows.count)")
             guard !Task.isCancelled, workerID == id else { return }
-            var next = state
+            var next = latest
             if isNewConversation {
                 conversation = request.conversation
                 next.generation += 1
@@ -148,7 +165,7 @@ final class ChatTimelineModel {
             next.precedingTurnEnd = request.precedingTurnEnd
             next.signals = request.signals
             next.isReady = next.isReady || request.isReady
-            state = next
+            publish(next)
         }
         if workerID == id {
             worker = nil

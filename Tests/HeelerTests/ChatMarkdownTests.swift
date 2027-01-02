@@ -1107,7 +1107,7 @@ struct ChatMarkdownTests {
             minimumColumnWidth: 72)
         let fonts = ChatMarkdownNativeFontPack(typography: typography)
         let nativeAttr = fonts.attributedString(
-            for: li2.content,
+            runs: ChatMarkdownBlockPayload.runs(of: li2.content),
             plainText: String(li2.content.characters),
             hasAnyInlineIntent: li2.hasAnyInlineIntent,
             baseFont: fonts.body,

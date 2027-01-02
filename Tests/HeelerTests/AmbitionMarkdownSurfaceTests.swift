@@ -184,7 +184,7 @@ struct AmbitionMarkdownSurfaceTests {
 
         let fonts = ChatMarkdownNativeFontPack(typography: Self.makeTypography(canOpenImages: true))
         let withSymbol = fonts.attributedString(
-            for: block.content,
+            runs: ChatMarkdownBlockPayload.runs(of: block.content),
             plainText: block.text,
             hasAnyInlineIntent: block.hasAnyInlineIntent,
             hasAnyLinks: block.hasAnyLinks,
@@ -192,7 +192,7 @@ struct AmbitionMarkdownSurfaceTests {
             baseFont: fonts.body,
             baseColor: .label)
         let withoutSymbol = fonts.attributedString(
-            for: block.content,
+            runs: ChatMarkdownBlockPayload.runs(of: block.content),
             plainText: block.text,
             hasAnyInlineIntent: block.hasAnyInlineIntent,
             hasAnyLinks: block.hasAnyLinks,

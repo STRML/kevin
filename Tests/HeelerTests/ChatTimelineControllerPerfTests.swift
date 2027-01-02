@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import UIKit
+import os
 
 @testable import Heeler
 
@@ -145,6 +146,43 @@ struct ChatTimelineControllerPerfTests {
         let low = perEntryEdit[500] ?? 0
         let high = perEntryEdit[4_000] ?? 0
         #expect(high <= low * 1.6 + 0.005, "per entry: \(high) ms at 4,000 against \(low) ms at 500")
+    }
+
+    /// A streamed token costs one layout pass, the one the frame does anyway: applying it lays nothing out. The
+    /// list then follows to its end, or holds the row the reader is on.
+    @Test(arguments: [true, false])
+    func applyingAStreamedTokenLeavesLayoutToTheFrame(following: Bool) async throws {
+        let (controller, window) = try mounted()
+        defer { window.isHidden = true }
+        let timeline = controller.timeline
+        let builder = ChatRowBuilder()
+        var all = Self.entries(60)
+        controller.apply(ChatTimelineState(
+            generation: 1, revision: 1,
+            rows: await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: 1)), isReady: true))
+        window.layoutIfNeeded()
+        if !following {
+            controller.scrollViewWillBeginDragging(timeline)
+            timeline.setContentOffset(CGPoint(x: 0, y: timeline.maxOffsetY - timeline.bounds.height * 0.5), animated: false)
+            controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+            window.layoutIfNeeded()
+        }
+        guard case .assistant(var message) = all[59].content else { return }
+        message.text += "\n\n" + String(repeating: "More of the answer. ", count: 40)
+        all[59].content = .assistant(message)
+        let next = await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: 2))
+        let offset = timeline.contentOffset.y
+        let height = timeline.contentSize.height
+
+        let measured = OSAllocatedUnfairLock(initialState: 0)
+        ChatHostingCell.measureObserver = { _, _ in measured.withLock { $0 += 1 } }
+        defer { ChatHostingCell.measureObserver = nil }
+        controller.apply(ChatTimelineState(generation: 1, revision: 2, rows: next, isReady: true))
+        #expect(measured.withLock { $0 } == 0)
+        window.layoutIfNeeded()
+        #expect(measured.withLock { $0 } > 0)
+        #expect(timeline.contentSize.height > height + 40)
+        #expect(abs(timeline.contentOffset.y - (following ? timeline.maxOffsetY : offset)) < 1)
     }
 
     enum StreamedAnswer: String, CaseIterable, CustomTestStringConvertible {

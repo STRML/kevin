@@ -103,6 +103,19 @@ struct ChatTimelineProjectionTests {
         }
     }
 
+    /// `projectPreservingReader` takes a row with an owner to be folded away.
+    @Test func noShownRowHasAnOwner() {
+        let rows = [
+            Self.user("u1"), Self.thought("r1"), Self.tool("c1"), Self.tool("c2"), Self.text("n1"), Self.tool("c3"),
+            Self.text("a1"),
+        ]
+        let headers: [ChatRowID] = [.turn(ChatEntryID("a1")), .group(ChatEntryID("c2"))]
+        for count in 0...headers.count {
+            let output = ChatTimelineProjection.project(rows, turns: [Self.turn("u1")], signals: Self.idle, open: Set(headers.prefix(count)))
+            #expect(output.rows.allSatisfy { output.owners[$0.id] == nil })
+        }
+    }
+
     @Test func anOpenTurnShowsItsStepsWithTheirGroupsClosed() {
         let output = Self.project(Self.finished, turns: [Self.turn("u1")], open: [.turn(ChatEntryID("a1"))])
 
@@ -816,7 +829,7 @@ struct ChatTimelineProjectionTests {
         let preserved = ChatTimelineProjection.projectPreservingReader(
             settledRows, turns: settledTurn, signals: Self.idle, open: &openNotFollowing,
             isFollowing: false, anchoredIDs: [Self.entry("n1")],
-            previouslyShown: previouslyShown, previousOpenLiveGroups: [])
+            wasShown: previouslyShown.contains, previousOpenLiveGroups: [])
         #expect(openNotFollowing.contains(.turn(ChatEntryID("a1"))))
         #expect(preserved.rows.contains { $0.id == Self.entry("n1") })
 
@@ -825,7 +838,7 @@ struct ChatTimelineProjectionTests {
         let preservedTool = ChatTimelineProjection.projectPreservingReader(
             settledRows, turns: settledTurn, signals: Self.idle, open: &openOnTrailingTool,
             isFollowing: false, anchoredIDs: [Self.entry("c3")],
-            previouslyShown: previouslyShown, previousOpenLiveGroups: [])
+            wasShown: previouslyShown.contains, previousOpenLiveGroups: [])
         #expect(openOnTrailingTool.contains(.turn(ChatEntryID("a1"))))
         #expect(openOnTrailingTool.contains(.group(ChatEntryID("c3"))))
         #expect(preservedTool.rows.contains { $0.id == Self.entry("c3") })
@@ -838,7 +851,7 @@ struct ChatTimelineProjectionTests {
         let migrated = ChatTimelineProjection.projectPreservingReader(
             midTurnNarrated, turns: runningTurn, signals: Self.working, open: &openLiveGroup,
             isFollowing: false, anchoredIDs: [Self.entry("c1")],
-            previouslyShown: previouslyShown.union([Self.entry("c1"), Self.entry("c2")]),
+            wasShown: previouslyShown.union([Self.entry("c1"), Self.entry("c2")]).contains,
             previousOpenLiveGroups: [ChatEntryID("c1")])
         #expect(!openLiveGroup.contains(.liveGroup(ChatEntryID("c1"))))
         #expect(openLiveGroup.contains(.group(ChatEntryID("c3"))))
@@ -849,7 +862,7 @@ struct ChatTimelineProjectionTests {
         let folded = ChatTimelineProjection.projectPreservingReader(
             settledRows, turns: settledTurn, signals: Self.idle, open: &openFollowing,
             isFollowing: true, anchoredIDs: [],
-            previouslyShown: previouslyShown, previousOpenLiveGroups: [])
+            wasShown: previouslyShown.contains, previousOpenLiveGroups: [])
         #expect(openFollowing.isEmpty)
         #expect(Self.ids(folded) == ["u1", "[turn a1]", "a1"])
     }
