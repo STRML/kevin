@@ -2707,18 +2707,39 @@ class ReplacedExecTests(unittest.TestCase):
                     "policy": {"mode": "priority", "priority": [target]} if held else {"mode": "smallest"},
                 }}
                 clock = [1000.0]
-                budget = self.namespace["RECOVERY_BUDGET"]
+                budget = 16
                 self.assertEqual(self.flap(loop, attachment, state, clock, 200), budget)
                 attachment.policy_set = True
                 attachment.last_grid_size = (60, 33)
                 self.assertTrue(loop.viewport(dict(take, take=False))["clamped"], "the app is told to stop asking")
 
                 loop.promote_mobile_size_policy(ONE, attachment, state, {"columns": 80, "rows": 33}, clock[0])
-                clock[0] += self.namespace["CONVERGED_FOR"]
+                clock[0] += 30.0
                 self.assertEqual(self.flap(loop, attachment, state, clock, 200), budget)
 
                 loop.viewport(take)
                 self.assertGreater(self.flap(loop, attachment, state, clock, 1), 0)
+
+    def test_a_size_that_falls_just_short_of_holding_gives_back_no_recoveries(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        attachment = loop.attached[ONE]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": True})
+        target = "mobile:" + attachment.participant
+        here, gone = [{"id": target, "priority_key": target}], []
+
+        def poll(at, columns, participants):
+            state = {"size_state": {"participants": participants, "policy": {"mode": "smallest"}}}
+            loop.promote_mobile_size_policy(ONE, attachment, state, {"columns": columns, "rows": 33}, at)
+
+        before = len(self.fake.called("terminal.size_policy.set"))
+        for cycle in range(40):
+            began = 1000.0 + cycle * 31.0
+            poll(began, 80, here)
+            poll(began + 29.75, 80, here)
+            poll(began + 29.9, 60, gone)
+            poll(began + 30.02, 60, here)
+        self.assertEqual(len(self.fake.called("terminal.size_policy.set")) - before, 16)
 
     def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()

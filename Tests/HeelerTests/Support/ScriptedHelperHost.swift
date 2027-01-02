@@ -460,12 +460,10 @@ actor ScriptedHelperHost: HostHelperHost {
     ) async -> (lines: [String], status: Int32, stderr: String) {
         let directory = (app as NSString).deletingLastPathComponent
         let rollback = "\(directory)/rollback"
-        guard folders[staging] != nil, folders[rollback] == nil else { return (["at stop"], 1, "") }
+        guard folders[rollback] == nil, folders[staging] != nil else { return (["at stop"], 1, "") }
+        folders[rollback] = 0o700
         let replaces = folders[app] != nil
-        if replaces {
-            folders[rollback] = 0o700
-            files["\(rollback)/service"] = files[service.file]
-        }
+        if replaces { files["\(rollback)/service"] = files[service.file] }
         if let refusal = stop(service) {
             removeTree(rollback)
             return (["at stop"], refusal.status, refusal.message)
@@ -482,7 +480,12 @@ actor ScriptedHelperHost: HostHelperHost {
         let refusal = start(service)
         if refusal != nil || (replaces && newHelperDies) {
             let phase = refusal == nil ? "at health" : "at start"
-            let end = replaces ? [undo(in: directory, service: service) ? "rolled-back" : "rollback-failed"] : []
+            var end: [String] = []
+            if replaces {
+                end = [undo(in: directory, service: service) ? "rolled-back" : "rollback-failed"]
+            } else {
+                removeTree(rollback)
+            }
             return ([phase] + end, refusal?.status ?? 1, refusal?.message ?? "")
         }
         removeTree(rollback)
@@ -511,7 +514,7 @@ actor ScriptedHelperHost: HostHelperHost {
             move("\(rollback)/app", to: "\(directory)/app")
         }
         if let kept = files["\(rollback)/service"] { files[service.file] = kept }
-        let refusal = start(service)
+        let refusal = folders["\(directory)/app"] == nil ? nil : start(service)
         removeTree(rollback)
         return refusal == nil
     }

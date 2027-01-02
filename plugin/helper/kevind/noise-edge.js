@@ -15,7 +15,7 @@
 //      to/from the cached CmuxHostLoop Python process.
 
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -99,13 +99,13 @@ const PYTHON_CANDIDATES = [
 ];
 
 function atomicWritePrivate(filePath, contents) {
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${filePath}.tmp.${randomBytes(8).toString("hex")}`;
   try {
     writeFileSync(tmp, contents, { flag: "wx", mode: 0o600 });
     chmodSync(tmp, 0o600);
     renameSync(tmp, filePath);
   } catch (error) {
-    rmSync(tmp, { force: true });
+    if (error?.code !== "EEXIST") rmSync(tmp, { force: true });
     throw error;
   }
 }
@@ -203,19 +203,20 @@ function loopProgramHash(program) {
   return createHash("sha256").update(program).digest("hex").slice(0, 16);
 }
 
-function hasCachedLoop(cacheDir, scriptHash) {
+/** When the cached program was written, or null without a whole one. */
+function cachedLoopTime(cacheDir, scriptHash) {
   let fd;
   try {
     fd = openSync(join(cacheDir, `cmux_loop_${scriptHash}.py`), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch {
-    return false;
+    return null;
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.size > MAX_LOOP_PROGRAM_BYTES || st.uid !== process.getuid?.()) return false;
-    return loopProgramHash(readFileSync(fd)) === scriptHash;
+    if (!st.isFile() || st.size > MAX_LOOP_PROGRAM_BYTES || st.uid !== process.getuid?.()) return null;
+    return loopProgramHash(readFileSync(fd)) === scriptHash ? st.mtimeMs : null;
   } catch {
-    return false;
+    return null;
   } finally {
     closeSync(fd);
   }
@@ -258,10 +259,9 @@ function findLatestCachedHash(cacheDir) {
     for (const name of readdirSync(cacheDir)) {
       const m = /^cmux_loop_([0-9a-f]{16})\.py$/.exec(name);
       if (!m) continue;
-      if (!hasCachedLoop(cacheDir, m[1])) continue;
-      const st = statSync(join(cacheDir, name));
-      if (st.mtimeMs > bestMtime) {
-        bestMtime = st.mtimeMs;
+      const mtime = cachedLoopTime(cacheDir, m[1]);
+      if (mtime !== null && mtime > bestMtime) {
+        bestMtime = mtime;
         best = m[1];
       }
     }
@@ -338,7 +338,7 @@ export function startFastEdgeServer({
       return;
     }
     const py = findPython();
-    if (!py || !hasCachedLoop(cacheDir, targetHash)) return;
+    if (!py || cachedLoopTime(cacheDir, targetHash) === null) return;
     dropStandby();
     const proc = spawnStandbyLoop({ pythonPath: py, cacheDir, scriptHash: targetHash, env });
     const entry = { scriptHash: targetHash, child: proc };
@@ -447,6 +447,16 @@ export function startFastEdgeServer({
       proc.kill("SIGTERM");
     }
 
+    /** What goes wrong with one connection ends that connection. */
+    function guarded(body) {
+      try {
+        body();
+      } catch (error) {
+        if (stage !== "handshake") log(`fast-edge connection dropped: ${error?.code ?? error}`);
+        socket.destroy();
+      }
+    }
+
     function encode(data, done) {
       if (streamDeflater === null) {
         done(encodeTransportPayload(data, compressEnabled));
@@ -468,15 +478,17 @@ export function startFastEdgeServer({
         else child?.stdout?.resume();
         return;
       }
-      const data = Buffer.concat(outbound);
-      outbound = [];
-      outboundBytes = 0;
-      encoding = true;
-      encode(data, (payload) => {
-        encoding = false;
-        if (socket.destroyed) return;
-        socket.write(encodeFrame(txCipher.encrypt(payload)));
-        pump();
+      guarded(() => {
+        const data = Buffer.concat(outbound);
+        outbound = [];
+        outboundBytes = 0;
+        encoding = true;
+        encode(data, (payload) => {
+          encoding = false;
+          if (socket.destroyed) return;
+          guarded(() => socket.write(encodeFrame(txCipher.encrypt(payload))));
+          pump();
+        });
       });
     }
 
@@ -545,7 +557,7 @@ export function startFastEdgeServer({
         streamDeflater.on("data", (chunk) => deflated.push(chunk));
         streamDeflater.on("error", () => socket.destroy());
       }
-      const scriptCached = hasCachedLoop(cacheDir, scriptHash);
+      const scriptCached = cachedLoopTime(cacheDir, scriptHash) !== null;
       const ack = { v: 1, ok: true, script_cached: scriptCached, compress: compressEnabled, compress_stream: compressStream };
       const msg2 = responder.writeMessage2(Buffer.from(JSON.stringify(ack), "utf8"));
       txCipher = msg2.txCipher;
@@ -578,15 +590,12 @@ export function startFastEdgeServer({
     }
 
     socket.on("data", (chunk) => {
-      try {
+      guarded(() => {
         for (const frame of decoder.push(chunk)) {
           if (socket.destroyed) return;
           receive(frame);
         }
-      } catch (error) {
-        if (stage !== "handshake") log(`fast-edge connection dropped: ${error?.code ?? error}`);
-        socket.destroy();
-      }
+      });
     });
     socket.on("drain", pump);
     socket.on("error", drop);

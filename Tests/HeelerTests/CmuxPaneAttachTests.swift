@@ -1772,6 +1772,13 @@ extension CmuxPaneAttachTests {
 
         sequence += 1
         attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39), sequence: sequence)
+        clock += .milliseconds(29_900)
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33), sequence: sequence)
+        clock += .milliseconds(200)
+        #expect(try await flap(10) == 0, "the size was lost before it had held for 30 seconds")
+
+        sequence += 1
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39), sequence: sequence)
         clock += .seconds(30)
         sequence += 1
         attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33), sequence: sequence)

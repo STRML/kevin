@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -971,9 +972,14 @@ SYSTEMD_RUNNER = RUNNER + """
 case "$2" in
 stop)
     [ -z "${FAKE_STOP_REFUSES:-}" ] || { echo 'Job canceled.' >&2; exit 1; }
+    [ -z "${FAKE_UNIT_STATE:-}" ] || { echo "Failed to stop $3: Unit $3 not loaded." >&2; exit 5; }
     rm -f "$state/running" ;;
 restart) start ;;
-show) echo "MainPID=$(pid | sed 's/^$/0/')" ;;
+show)
+    case "$*" in
+    *LoadState*) printf '%s\\n' ${FAKE_UNIT_STATE:-LoadState=loaded ActiveState=active} ;;
+    *) echo "MainPID=$(pid | sed 's/^$/0/')" ;;
+    esac ;;
 esac
 """
 
@@ -996,12 +1002,17 @@ esac
 """
 
 # Counts every command a script runs, and ends the whole exec at the one asked for,
-# as its watchdog does with `kill -KILL 0`.
+# as its watchdog does with `kill -KILL 0`, or holds it there until told to go on.
 COUNTED = """#!/bin/sh
-read -r count < "$FAKE_STATE/count"
+counter=$FAKE_STATE/${{FAKE_COUNTER:-count}}
+read -r count < "$counter"
 count=$((count + 1))
-echo "$count" > "$FAKE_STATE/count"
+echo "$count" > "$counter"
 echo "{name} $*" >> "$FAKE_LOG"
+if [ "$count" = "${{FAKE_HOLD_BEFORE:-}}" ]; then
+    : > "$FAKE_STATE/held"
+    while [ ! -e "$FAKE_STATE/go" ]; do /bin/sleep 0.01; done
+fi
 [ "$count" != "${{FAKE_DIE_BEFORE:-}}" ] || kill -KILL 0
 '{real}' "$@"
 code=$?
@@ -1057,7 +1068,7 @@ class PromoteCase:
         return {"step": step, "servicePath": str(self.service), "directory": str(self.helper_dir), **uid, **fields}
 
     def spawn(self, step: dict, shell: str = "/bin/sh", **env) -> subprocess.Popen:
-        (self.state / "count").write_text("0\n")
+        (self.state / env.get("FAKE_COUNTER", "count")).write_text("0\n")
         process = subprocess.Popen(
             shell.split(), env=self.env | env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -1169,16 +1180,19 @@ class PromoteCase:
                 self.assertEqual(self.settled(), end)
                 self.assertNotIn("rollback", self.names())
 
-    def deaths(self) -> list[dict[str, str]]:
-        """One kill before and one after each command the last exec ran, the waits
-        for the new Helper, which change nothing, counted once."""
+    def points(self) -> list[int]:
+        """Each command the last exec ran, the waits for the new Helper, which change
+        nothing, counted once."""
         commands = self.log.read_text().splitlines()
         waits = ("sleep", "launchctl print", "systemctl --user show")
         points = [
             at for at, line in enumerate(commands, 1)
             if not line.startswith(waits) or commands.index(line) == at - 1]
-        self.assertGreater(len(points), 6)
-        return [{f"FAKE_DIE_{when}": str(at)} for at in points for when in ("BEFORE", "AFTER")]
+        self.assertGreater(len(points), 5)
+        return points
+
+    def deaths(self) -> list[dict[str, str]]:
+        return [{f"FAKE_DIE_{when}": str(at)} for at in self.points() for when in ("BEFORE", "AFTER")]
 
     def ends_when_killed(self, new: str) -> set[str]:
         """What the next read leaves running, for a promotion killed at each command."""
@@ -1200,6 +1214,44 @@ class PromoteCase:
 
     def test_killed_at_any_command_of_a_rollback_the_next_read_settles_it(self) -> None:
         self.assertEqual(self.ends_when_killed("new dies"), {"old"})
+
+    def test_a_first_install_killed_at_any_command_can_be_made_again(self) -> None:
+        self.host(old=None)
+        self.promote()
+        for death in self.deaths():
+            with self.subTest(**death):
+                self.host(old=None)
+                self.assertEqual(self.promote(**death).returncode, -signal.SIGKILL)
+                self.age()
+                self.tidy()
+                self.assertNotIn("rollback", self.names())
+                self.assertTrue(self.app.exists() or self.staging.exists())
+                if not self.staging.exists():
+                    shutil.copytree(self.app, self.staging)
+                self.assertEqual(self.promote().returncode, 0)
+                self.assertEqual(self.settled(), "new")
+                self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
+
+    def test_of_two_installs_at_once_one_wins_wherever_the_other_is(self) -> None:
+        for old in ("old", None):
+            self.host(old=old)
+            self.promote()
+            for at in self.points():
+                with self.subTest(old=old, held_before=at):
+                    self.host(old=old)
+                    first = self.spawn(self.promotion(), FAKE_HOLD_BEFORE=str(at))
+                    try:
+                        while not (self.state / "held").exists():
+                            self.assertIsNone(first.poll())
+                            time.sleep(0.01)
+                        second = self.spawn(dict(self.promotion(), nonce="second"), FAKE_COUNTER="second")
+                        second.communicate(timeout=60)
+                    finally:
+                        (self.state / "go").touch()
+                        first.communicate(timeout=60)
+                    self.assertEqual(sorted([first.returncode == 0, second.returncode == 0]), [False, True])
+                    self.assertEqual(self.settled(), "new")
+                    self.assertEqual(self.names(), ["app", "installed.json", "notifications.json"])
 
     def test_the_probe_tells_an_update_that_may_still_run_from_what_one_left(self) -> None:
         self.host(new="new dies")
@@ -1279,6 +1331,22 @@ class SystemdPromoteTests(PromoteCase, HelperScriptCase):
     MANAGER = "systemctl"
     RUNNER = SYSTEMD_RUNNER
     STARTED = "systemctl --user restart"
+
+    def test_a_unit_systemd_has_not_loaded_holds_nothing_up_unless_it_still_runs(self) -> None:
+        for shell in shells():
+            for state, end in (
+                ("LoadState=not-found ActiveState=inactive", "new"),
+                ("LoadState=bad-setting ActiveState=inactive", "new"),
+                ("LoadState=error ActiveState=failed", "new"),
+                ("LoadState=not-found ActiveState=active", "old"),
+                ("LoadState=loaded ActiveState=inactive", "old"),
+            ):
+                with self.subTest(shell=shell, state=state):
+                    self.host()
+                    result = self.promote(shell, FAKE_UNIT_STATE=state)
+                    self.assertEqual(result.returncode, 0 if end == "new" else 5)
+                    self.assertEqual(self.settled(), end)
+                    self.assertNotIn("rollback", self.names())
 
 
 class LaunchdPromoteTests(PromoteCase, HelperScriptCase):

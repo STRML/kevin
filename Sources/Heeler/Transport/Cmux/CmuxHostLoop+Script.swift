@@ -2580,11 +2580,15 @@ class Attachment:
         self.recoveries = 0
         self.converged_at = None
 
-    def spend_recovery(self, now):
-        """Whether this size may be pressed on cmux once more."""
+    def lose_convergence(self, now):
+        """cmux shows another size. Only a size that held for long enough until now gives back
+        what was spent on it."""
         if self.converged_at is not None and now - self.converged_at >= CONVERGED_FOR:
             self.recoveries = 0
         self.converged_at = None
+
+    def spend_recovery(self):
+        """Whether this size may be pressed on cmux once more."""
         if self.recoveries >= RECOVERY_BUDGET:
             return False
         self.recoveries += 1
@@ -3634,6 +3638,7 @@ class Loop:
                 if attachment.converged_at is None:
                     attachment.converged_at = now
             return
+        attachment.lose_convergence(now)
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
         # Keep polling briskly and re-asserting briefly so the resized grid lands
@@ -3693,7 +3698,7 @@ class Loop:
             self.stopping = True
             return
         self.yield_if_claimed(attachment)
-        if not attachment.asserting or not attachment.spend_recovery(now):
+        if not attachment.asserting or not attachment.spend_recovery():
             return
         if not self.reapply_mobile_size_policy(attachment):
             return
@@ -3723,7 +3728,7 @@ class Loop:
                 or attachment.mismatch_nudges >= max_nudges
                 or now - attachment.size_changed_at < stall_threshold
                 or (rows <= 10 if is_omp else columns <= 20)
-                or not attachment.spend_recovery(now)):
+                or not attachment.spend_recovery()):
             return
         attachment.mismatch_nudges += 1
         attachment.nudge_target = (columns, rows)

@@ -2,7 +2,7 @@
 // runs over real TCP on loopback; only the loop's process is a stand-in.
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
@@ -20,6 +20,7 @@ import {
   generateKeyPair,
   startFastEdgeServer,
 } from "../helper/kevind/index.js";
+import { MAX_FRAME_BYTES } from "../helper/kevind/noise-ik.js";
 
 const PROGRAM = "def main(argv):\n    return 0\n";
 const hashOf = (program) => createHash("sha256").update(program).digest("hex").slice(0, 16);
@@ -81,7 +82,7 @@ async function dial({ server, clientKey }, { port, request = {}, ephemeral, key 
   const initiator = new NoiseIKInitiator({ localStatic: key, remoteStaticPub: server.publicKey, ephemeral });
   const decoder = createLengthFrameDecoder();
   const frames = [];
-  const client = { socket, frames, ack: null, closed: new Promise((resolve) => socket.once("close", resolve)), tx: null, onFrame: null };
+  const client = { socket, frames, ack: null, closed: new Promise((resolve) => socket.once("close", resolve)), tx: null };
   const answered = new Promise((resolve) => {
     socket.once("close", resolve);
     socket.on("data", (chunk) => {
@@ -95,7 +96,6 @@ async function dial({ server, clientKey }, { port, request = {}, ephemeral, key 
           continue;
         }
         frames.push(client.rx.decrypt(frame));
-        client.onFrame?.();
       }
     });
   });
@@ -103,9 +103,6 @@ async function dial({ server, clientKey }, { port, request = {}, ephemeral, key 
   socket.write(encodeFrame(initiator.writeMessage1(Buffer.from(JSON.stringify(body)))));
   await answered;
   client.send = (data) => socket.write(encodeFrame(client.tx.encrypt(Buffer.from(data))));
-  client.until = async (done) => {
-    while (!done()) await new Promise((resolve) => (client.onFrame = resolve));
-  };
   return client;
 }
 
@@ -226,6 +223,26 @@ test("a loop whose input breaks ends only its own connection, after its last wor
   assert.deepEqual(host.loops[0].signals, ["SIGTERM"]);
   assert.equal((await dial(host)).ack.ok, true);
 });
+
+for (const [name, request] of [
+  ["plain", {}],
+  ["stream deflate", { compress: true, compress_stream: true }],
+]) {
+  test(`output too large for one frame costs one connection (${name})`, TIMEOUT, async (t) => {
+    const host = await edge(t);
+    const [broken, healthy] = [await dial(host, { request }), await dial(host, { request })];
+    await waitFor(() => host.loops.length === 2, "both loops");
+
+    host.loops[0].stdout.emit("data", randomBytes(MAX_FRAME_BYTES + 1));
+    await broken.closed;
+    await waitFor(() => host.loops[0].signals.includes("SIGTERM"), "its loop to stop");
+    assert.ok(host.lines.some((line) => line.includes("frame_too_large")));
+
+    host.loops[1].stdout.write("still here");
+    await waitFor(() => healthy.frames.length > 0, "the other connection's output");
+    healthy.socket.destroy();
+  });
+}
 
 test("a spawn that ran out of descriptors costs one connection", TIMEOUT, async (t) => {
   const host = await edge(t, {

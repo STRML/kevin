@@ -12,7 +12,7 @@ actor CmuxFastEdgeExec: CmuxHostExec {
     /// The channel the loop runs on, or will once it starts.
     private var channel: CmuxFastEdgeChannel
     private var isHandedOut = false
-    private let companionSSH: LazySSHCompanion
+    private let companionSSH: LazySSHCompanion<HeelerSSHTransport>
 
     init(
         host: String,
@@ -21,7 +21,7 @@ actor CmuxFastEdgeExec: CmuxHostExec {
         client: String,
         deviceKey: NoiseIK.KeyPair,
         initialChannel: CmuxFastEdgeChannel,
-        companionSSH: LazySSHCompanion
+        companionSSH: LazySSHCompanion<HeelerSSHTransport>
     ) {
         self.host = host
         self.overlay = overlay
@@ -66,17 +66,26 @@ actor CmuxFastEdgeExec: CmuxHostExec {
     }
 }
 
+protocol CompanionLink: AnyObject, Sendable {
+    var isConnected: Bool { get async }
+    func close() async throws
+    func abandon() async
+}
+
+extension HeelerSSHTransport: CompanionLink {}
+
 /// Lazily dials and caches a companion `HeelerSSHTransport` for auxiliary
 /// `HostServices` / `HostHelperHost` operations (SFTP, git, Host Helper
 /// installer) without ever blocking the 2-RTT Noise IK fast-edge reconnect.
-actor LazySSHCompanion {
-    private let settings: SSHTransportSettings
-    private var connection: HeelerSSHTransport?
-    private var inFlight: Task<HeelerSSHTransport, any Error>?
+actor LazySSHCompanion<Link: CompanionLink> {
+    private let open: @Sendable () async throws -> Link
+    private var connection: Link?
+    /// The one dial under way, which alone stores the link it opens.
+    private var inFlight: Task<Link, any Error>?
     private var closed = false
 
-    init(settings: SSHTransportSettings) {
-        self.settings = settings
+    init(open: @escaping @Sendable () async throws -> Link) {
+        self.open = open
     }
 
     var isConnected: Bool {
@@ -84,102 +93,57 @@ actor LazySSHCompanion {
     }
 
     func warmInBackground() {
-        guard !closed, connection == nil, inFlight == nil else { return }
-        let settings = settings
-        let task = Task<HeelerSSHTransport, any Error>(priority: .utility) {
-            try await HeelerSSHTransport.connect(settings: settings)
-        }
-        inFlight = task
-        Task { [weak self] in
-            let result = await Result { try await task.value }
-            await self?.finishWarmup(result, task: task)
-        }
+        guard !closed, connection == nil else { return }
+        _ = dial(priority: .utility)
     }
 
-    func resolve() async throws -> HeelerSSHTransport {
-        guard !closed else {
-            throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
+    func resolve() async throws -> Link {
+        if let existing = connection {
+            if await existing.isConnected { return existing }
+            if connection === existing { connection = nil }
         }
-        if let existing = connection, await existing.isConnected {
-            return existing
-        }
-        connection = nil
-        if let existingTask = inFlight {
-            let opened = try await existingTask.value
-            if closed {
-                await opened.abandon()
-                throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
-            }
-            connection = opened
-            return opened
-        }
-        let settings = settings
-        let task = Task<HeelerSSHTransport, any Error> {
-            try await HeelerSSHTransport.connect(settings: settings)
-        }
-        inFlight = task
-        do {
-            let opened = try await task.value
-            if inFlight == task { inFlight = nil }
-            if closed {
-                await opened.abandon()
-                throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
-            }
-            connection = opened
-            return opened
-        } catch {
-            if inFlight == task { inFlight = nil }
-            throw error
-        }
+        guard !closed else { throw Self.closedError }
+        if let connection { return connection }
+        return try await dial().value
     }
 
     func close() async {
-        closed = true
-        let task = inFlight
-        inFlight = nil
-        task?.cancel()
-        let existing = connection
-        connection = nil
-        if let existing {
-            try? await existing.close()
-        }
-        if let task, let opened = try? await task.value, opened !== existing {
-            try? await opened.close()
-        }
+        let (existing, dialling) = end()
+        try? await existing?.close()
+        _ = try? await dialling?.value
     }
 
     func abandon() async {
-        closed = true
-        let task = inFlight
-        inFlight = nil
-        task?.cancel()
-        let existing = connection
-        connection = nil
-        if let existing {
-            await existing.abandon()
-        }
-        if let task, let opened = try? await task.value, opened !== existing {
-            await opened.abandon()
-        }
+        let (existing, dialling) = end()
+        await existing?.abandon()
+        _ = try? await dialling?.value
     }
 
-    private func finishWarmup(
-        _ result: Result<HeelerSSHTransport, any Error>,
-        task: Task<HeelerSSHTransport, any Error>
-    ) async {
-        if inFlight == task { inFlight = nil }
-        switch result {
-        case .success(let opened):
-            if closed {
+    private func dial(priority: TaskPriority? = nil) -> Task<Link, any Error> {
+        if let inFlight { return inFlight }
+        let task = Task(priority: priority) {
+            defer { inFlight = nil }
+            let opened = try await open()
+            guard !closed else {
                 await opened.abandon()
-            } else if connection == nil {
-                connection = opened
-            } else {
-                await opened.abandon()
+                throw Self.closedError
             }
-        case .failure:
-            break
+            connection = opened
+            return opened
         }
+        inFlight = task
+        return task
+    }
+
+    private func end() -> (existing: Link?, dialling: Task<Link, any Error>?) {
+        closed = true
+        inFlight?.cancel()
+        defer { connection = nil }
+        return (connection, inFlight)
+    }
+
+    private static var closedError: TransportError {
+        .sshUnreachable(detail: String(localized: "The SSH connection is closed."))
     }
 }
 
@@ -204,7 +168,7 @@ actor CmuxFastTransport: CmuxTransport {
     nonisolated let routeID: UUID?
     private let exec: CmuxFastEdgeExec
     private let session: CmuxHostLoopSession
-    private let companionSSH: LazySSHCompanion
+    private let companionSSH: LazySSHCompanion<HeelerSSHTransport>
     private var closed = false
 
     static let fastConnectTimeout: Duration = .milliseconds(1500)
@@ -231,7 +195,7 @@ actor CmuxFastTransport: CmuxTransport {
                 client: viewports.client,
                 deviceKey: deviceKey,
                 timeout: timeout)
-            let companion = LazySSHCompanion(settings: settings)
+            let companion = LazySSHCompanion { try await HeelerSSHTransport.connect(settings: settings) }
             let exec = CmuxFastEdgeExec(
                 host: route.host,
                 overlay: route.overlay,
@@ -377,7 +341,7 @@ actor CmuxFastTransport: CmuxTransport {
         routeID: UUID?,
         exec: CmuxFastEdgeExec,
         viewports: CmuxViewportLedger,
-        companionSSH: LazySSHCompanion
+        companionSSH: LazySSHCompanion<HeelerSSHTransport>
     ) {
         self.routeID = routeID
         self.exec = exec

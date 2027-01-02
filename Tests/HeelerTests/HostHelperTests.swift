@@ -746,10 +746,31 @@ struct HostHelperServiceTests {
         #expect(await !host.journal.contains { $0.hasPrefix("tidy") })
         #expect(await host.runningCode == bundle.manifestData)
         await #expect(throws: HostHelperError.updateFinishing) { try await other.remove(over: during) }
-        await #expect(throws: HostHelperError.updateFinishing) {
-            await host.configure { $0.seedFolder("\(ScriptedHelperHost.helperDirectory)/rollback") }
-            _ = try await other.install(over: older, bundle: bundle)
+    }
+
+    /// One install knows of the update from its read, the other only from the Host.
+    @Test func anInstallDuringAnotherDevicesUpdateLeavesItsRecordAlone() async throws {
+        let older = try await olderHelper()
+        let recordPath = "\(ScriptedHelperHost.helperDirectory)/installed.json"
+        await host.configure {
+            $0.seedFolder("\(ScriptedHelperHost.helperDirectory)/rollback")
+            $0.seedFile(recordPath, Data("the other device's".utf8))
+            $0.clearLog()
         }
+        let before = await (host.filePaths(), host.folders)
+
+        await #expect(throws: HostHelperError.updateFinishing) {
+            _ = try await installer.install(over: older, bundle: bundle)
+        }
+        let during = try await installer.read()
+        await #expect(throws: HostHelperError.updateFinishing) {
+            _ = try await installer.install(over: during, bundle: bundle)
+        }
+
+        #expect(await host.files[recordPath]?.contents == Data("the other device's".utf8))
+        #expect(await host.writes.isEmpty)
+        #expect(await host.filePaths() == before.0)
+        #expect(await host.folders == before.1)
     }
 
     @Test func aReadWaitsForAnUpdateToFinish() async throws {

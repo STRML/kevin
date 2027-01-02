@@ -496,13 +496,16 @@ that had worked.
 Everything that travels now goes to the Host first, while the old Helper runs.
 One exec then does the rest and needs no connection to finish:
 
-1. It makes `rollback/` in the Helper directory and copies the service file there.
-   Making that folder is also the lock: a second update finds it and stops.
+1. It makes `rollback/` in the Helper directory. Making that folder is also the
+   lock: a second update or first install finds it and stops, and nothing looks at
+   `app` or the staging folder before it has the lock. With an `app` to replace, it
+   then copies the service file there.
 2. It stops the service, moves `app` to `rollback/app`, moves the staging folder
    to `app`, and puts the new service file in place by rename.
 3. It starts the service, and waits until five reads a second apart show one
    process id, for at most twelve reads.
-4. It renames `rollback/` to an old `app`. That rename is the commit. Before it,
+4. It removes the staging folders and renames `rollback/` to an old `app`. That
+   rename is the commit, and lets go of the lock. Before it,
    any failure stops the new Helper, puts back the old files and service file, and
    starts the old Helper.
 
@@ -516,7 +519,8 @@ One exec then does the rest and needs no connection to finish:
   versions, so a removal after a rollback still finds them all. Extensions are
   not rolled back: each is a separate file that works with either version.
 - **A first install has nothing to put back.** It stops at the failed step, as
-  before, and the wait for a steady process is skipped.
+  before, and the wait for a steady process is skipped. It takes the lock too. One
+  that was killed leaves what it had put in place, and the next check starts that.
 - **A Repair that only rewrites the service file** replaces no Helper, so it
   keeps the separate steps.
 - **What the health wait misses.** A Helper that stays up for five seconds and

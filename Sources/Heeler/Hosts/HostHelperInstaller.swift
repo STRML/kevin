@@ -115,6 +115,12 @@ struct HostHelperInstallPlan: Sendable, Equatable {
 
     func staging(of bundle: HostHelperBundle) -> String { layout.file(named: bundle.stagingName) }
 
+    /// The staging folder, then those in it.
+    func stagingFolders(of bundle: HostHelperBundle) -> [String] {
+        let staging = staging(of: bundle)
+        return [staging] + bundle.folders.map { "\(staging)/\($0)" }
+    }
+
     /// What `service.file` holds.
     func serviceFileContents() throws -> Data {
         switch layout.manager {
@@ -241,6 +247,7 @@ struct HostHelperInstaller: Sendable {
         over reading: HostHelperReading, bundle: HostHelperBundle, tmuxPaths: TmuxPaths? = nil,
         rexSocket: RexSocket? = nil, progress: @Sendable (HostHelperInstallProgress) -> Void = { _ in }
     ) async throws -> HostHelperReading {
+        guard reading.probe?.updateFinishing != true else { throw HostHelperError.updateFinishing }
         let plan = try HostHelperInstallPlan(
             reading: reading, bundle: bundle, tmuxPaths: tmuxPaths, rexSocket: rexSocket)
         let layout = plan.layout
@@ -248,8 +255,17 @@ struct HostHelperInstaller: Sendable {
             throw HostHelperError.bundleUnavailable
         }
         let created = try await makeFolders(plan)
+        let stagingFolders = plan.replacesHelper ? plan.stagingFolders(of: bundle) : []
+        let staged: HostHelperProbe.StagingTree
+        do {
+            // Refused while another device's update runs, whose record stays as it is.
+            staged = plan.replacesHelper ? try await prepareStaging(stagingFolders, plan: plan) : .fresh
+        } catch {
+            await takeBack(created + stagingFolders)
+            throw error
+        }
 
-        // Written first, so a failure below leaves removal knowing about them.
+        // Written before any file, so a failure below leaves removal knowing about them.
         // Until it is, nothing else does, so a failure here takes them back.
         // A record this app cannot use is written over, none of it carried on.
         let previous = reading.recordError == nil ? reading.installRecord : nil
@@ -264,13 +280,13 @@ struct HostHelperInstaller: Sendable {
             try await write(
                 try Self.encoded(record), to: layout.record, in: layout.directory, step: String(localized: "Writing the install record"))
         } catch {
-            await takeBack(created)
+            await takeBack(created + stagingFolders)
             throw error
         }
 
         if plan.replacesHelper {
             do {
-                try await stageHelper(bundle, plan: plan, over: reading, progress: progress)
+                try await stageHelper(bundle, plan: plan, over: reading, staged: staged, progress: progress)
             } catch {
                 // Nothing outside the Helper directory is written yet, so a first
                 // install takes back all it made, its record too. A link that has
@@ -481,6 +497,27 @@ struct HostHelperInstaller: Sendable {
         let data: Data
     }
 
+    /// Makes the staging folders, the first of which holds the rest, and says what
+    /// an earlier try left in them.
+    private func prepareStaging(
+        _ folders: [String], plan: HostHelperInstallPlan
+    ) async throws -> HostHelperProbe.StagingTree {
+        let script = HostHelperScript(
+            .prepareStaging(
+                directory: plan.layout.directory, staging: folders[0], folders: Array(folders.dropFirst()),
+                service: plan.service),
+            nonce: nonce())
+        let result = try await host.runHostHelperScript(script)
+        guard result.exitStatus == 0 else {
+            throw HostHelperError.stepFailed(
+                step: String(localized: "Preparing the upload"), detail: Self.detail(of: result))
+        }
+        let lines = (try? HostHelperProbe.framedLines(stdout: result.stdout, nonce: script.nonce)) ?? []
+        if lines.contains(HostHelperScript.busyLine) { throw HostHelperError.updateFinishing }
+        if lines.contains("hash-tool-missing") { throw HostHelperError.noHashTool }
+        return lines.contains(HostHelperScript.stagingFreshLine) ? .fresh : try await stagingTree(folders[0])
+    }
+
     /// Fills a staging directory named by the manifest and checks every file there,
     /// so a Host never runs a half-written or mixed Helper. What an earlier try left
     /// in that directory is hashed on the Host and kept when it matches; a file the
@@ -488,35 +525,12 @@ struct HostHelperInstaller: Sendable {
     /// scripts. A try that stops keeps its staging for the next one.
     private func stageHelper(
         _ bundle: HostHelperBundle, plan: HostHelperInstallPlan, over reading: HostHelperReading,
-        progress: @Sendable (HostHelperInstallProgress) -> Void
+        staged: HostHelperProbe.StagingTree, progress: @Sendable (HostHelperInstallProgress) -> Void
     ) async throws {
         let layout = plan.layout
         let staging = plan.staging(of: bundle)
         let wanted = try Self.pending(bundle)
         let expected = Dictionary(wanted.map { ($0.path, $0.sha256) }) { first, _ in first }
-        let prepareScript = HostHelperScript(
-            .prepareStaging(
-                directory: layout.directory, staging: staging, folders: bundle.folders.map { "\(staging)/\($0)" },
-                service: plan.service),
-            nonce: nonce())
-        let prepareResult = try await host.runHostHelperScript(prepareScript)
-        guard prepareResult.exitStatus == 0 else {
-            throw HostHelperError.stepFailed(
-                step: String(localized: "Preparing the upload"), detail: Self.detail(of: prepareResult))
-        }
-        let prepareLines = (try? HostHelperProbe.framedLines(stdout: prepareResult.stdout, nonce: prepareScript.nonce)) ?? []
-        if prepareLines.contains(HostHelperScript.busyLine) { throw HostHelperError.updateFinishing }
-        if prepareLines.contains("hash-tool-missing") {
-            throw HostHelperError.noHashTool
-        }
-        let staged: HostHelperProbe.StagingTree
-        if prepareLines.contains(HostHelperScript.stagingFreshLine) {
-            staged = HostHelperProbe.StagingTree(
-                hashes: [:], foreign: [],
-                scanStatuses: Array(repeating: "0", count: HostHelperScript.stagingScanCount))
-        } else {
-            staged = try await stagingTree(staging)
-        }
         let extras = staged.hashes.keys.filter { expected[$0] == nil }.sorted()
         if !extras.isEmpty {
             try await check(

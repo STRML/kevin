@@ -649,8 +649,8 @@ final class HostStore {
 
     func supportsLiveActivities(for id: Host.ID) -> Bool {
         switch hosts.first(where: { $0.id == id })?.serverKind {
-        case .herdrCore, .tmux, .rex: true
-        case .herdrTUI, .cmux, .unconfirmed, nil: false
+        case .herdrCore, .tmux, .rex, .cmux: true
+        case .herdrTUI, .unconfirmed, nil: false
         }
     }
 

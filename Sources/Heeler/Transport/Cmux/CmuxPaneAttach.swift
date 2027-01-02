@@ -588,9 +588,14 @@ final class CmuxPaneAttach {
         convergedAt = nil
     }
 
-    private func spendAutomaticAsk() -> Bool {
+    /// The Host's grid is another size. Only one that held for `convergedFor`
+    /// until now gives back what was spent on it.
+    private func loseConvergence() {
         if let convergedAt, now() - convergedAt >= Self.convergedFor { automaticAsks = 0 }
         convergedAt = nil
+    }
+
+    private func spendAutomaticAsk() -> Bool {
         guard automaticAsks < Self.maxAutomaticAsks else { return false }
         automaticAsks += 1
         return true
@@ -893,6 +898,7 @@ final class CmuxPaneAttach {
                     settling = nil
                 }
             } else {
+                loseConvergence()
                 if serverChanged { convergenceRetries = 0 }
                 if isNewer || before == nil, asked == size { retryConvergence() }
                 if asked == size {

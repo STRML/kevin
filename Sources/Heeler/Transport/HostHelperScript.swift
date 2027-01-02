@@ -566,7 +566,6 @@ struct HostHelperScript: Sendable, Equatable {
             + rollback(directory: directory, service: service, nonce: nonce) + [
             "__h_staging=\(quote(staging))",
             "__h_keep() {",
-            "  mkdir -- \"$__h_back\" && printf '' > \"$__h_back/owner-\(nonce)\" || return",
             "  [ ! -f \"$__h_file\" ] || { cp -- \"$__h_file\" \"$__h_back/service.part\" "
                 + "&& mv -- \"$__h_back/service.part\" \"$__h_back/service\"; }",
             "}",
@@ -602,16 +601,19 @@ struct HostHelperScript: Sendable, Equatable {
             "__h_promote() {",
             at(.stop),
             "  __h_kept=; __h_said=; __h_end=",
-            "  [ -d \"$__h_staging\" ] || { __h_said='The staging folder has gone.'; return 1; }",
-            "  if [ -e \"$__h_app\" ] || [ -h \"$__h_app\" ]; then __h_keep || { __h_drop; return 1; }; __h_kept=1; fi",
+            // Nothing another `promote` may be moving is looked at before this.
+            "  mkdir -- \"$__h_back\" && printf '' > \"$__h_back/owner-\(nonce)\" || return",
+            "  [ -d \"$__h_staging\" ] || { __h_said='The staging folder has gone.'; __h_drop; return 1; }",
+            "  if __h_has_app; then __h_keep || { __h_drop; return 1; }; __h_kept=1; fi",
             "  __h_stop || { __h_failed=$?; __h_drop; return \"$__h_failed\"; }",
             "  __h_replace; __h_failed=$?",
             "  if [ \"$__h_failed\" = 0 ]; then",
-            "    [ -z \"$__h_kept\" ] || __h_retire || return",
-            "    rm -rf -- \"$__h_dir\"/\(stagingPrefix)*",
+            "    rm -rf -- \"$__h_dir\"/\(stagingPrefix)* || __h_failed=$?",
+            "  fi",
+            "  if [ \"$__h_failed\" = 0 ] || [ -z \"$__h_kept\" ]; then",
+            "    __h_retire && return \"$__h_failed\"",
             "    return",
             "  fi",
-            "  [ -n \"$__h_kept\" ] || return \"$__h_failed\"",
             "  __h_why=$__h_said",
             "  if __h_undo; then __h_end=\(rolledBackLine); else __h_end=\(rollbackFailedLine); fi",
             "  __h_said=$__h_why",
@@ -639,6 +641,7 @@ struct HostHelperScript: Sendable, Equatable {
             "__h_file=\(quote(service.file))",
         ] + serviceFunctions(service) + [
             updateFinishingFunction,
+            "__h_has_app() { [ -e \"$__h_app\" ] || [ -h \"$__h_app\" ]; }",
             // The commit point: any read may clear an old `app`.
             "__h_retire() { mv -- \"$__h_back\" \(retired) && rm -rf -- \(retired); }",
             "__h_drop() { [ ! -e \(owner) ] || __h_retire; }",
@@ -651,7 +654,9 @@ struct HostHelperScript: Sendable, Equatable {
             "    cp -- \"$__h_back/service\" \"$__h_file\(temporarySuffix)\(nonce)\" "
                 + "&& mv -f -- \"$__h_file\(temporarySuffix)\(nonce)\" \"$__h_file\" || return",
             "  fi",
-            "  __h_start; __h_started=$?",
+            "  __h_started=0",
+            // A first install may have stopped before it had an `app`.
+            "  if __h_has_app; then __h_start; __h_started=$?; fi",
             "  __h_retire && return \"$__h_started\"",
             "}",
             // Named before its age is read, so only one of two readers renames it.
@@ -681,7 +686,14 @@ struct HostHelperScript: Sendable, Equatable {
             return [
                 "__h_stop() {",
                 "  [ -e \(quote(unit)) ] || return 0",
-                hearing(systemctl("stop")),
+                "  __h_said=$(\(systemctl("stop")) 2>&1) && return 0",
+                "  __h_code=$?",
+                // systemd never read the unit file, or could not, and runs nothing of it.
+                "  case $(\(systemctlCommand(["show", unitName, "-p", "LoadState", "-p", "ActiveState"])) 2>/dev/null) in",
+                "  *LoadState=loaded*) ;;",
+                "  *ActiveState=inactive* | *ActiveState=failed*) return 0 ;;",
+                "  esac",
+                "  return \"$__h_code\"",
                 "}",
                 "__h_start() {",
                 hearing(systemctlCommand(["daemon-reload"])),
@@ -1371,6 +1383,10 @@ struct HostHelperProbe: Sendable, Equatable {
         var foreign: [String]
         /// The status each scan ended with, in the order the lines came.
         var scanStatuses: [String]
+
+        static let fresh = StagingTree(
+            hashes: [:], foreign: [],
+            scanStatuses: Array(repeating: "0", count: HostHelperScript.stagingScanCount))
 
         /// Every scan ran to its end and succeeded, so nothing was cut off or
         /// unreadable.

@@ -138,6 +138,61 @@ struct FastEdgeTransportTests {
         try await Self.eventually("the edge's sockets are closed") { edge.opened == edge.closed }
     }
 
+    // MARK: - The companion link
+
+    /// A warm-up and the calls that want its link end in either order.
+    @Test func everyCallerOfAWarmedCompanionGetsTheOneLinkStillOpen() async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<300 {
+                group.addTask {
+                    let dials = CompanionDials(delay: .microseconds(index % 3 * 200))
+                    let companion = LazySSHCompanion { try await dials.open() }
+                    await companion.warmInBackground()
+                    if index.isMultiple(of: 4) { try await Task.sleep(for: .milliseconds(2)) }
+                    async let first = companion.resolve()
+                    async let second = companion.resolve()
+                    let links = try await [first, second]
+                    try await Task.sleep(for: .milliseconds(5))
+
+                    #expect(links[0] === links[1])
+                    #expect(await links[0].isConnected)
+                    #expect(dials.links.count == 1)
+                    await companion.close()
+                    #expect(await !links[0].isConnected)
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    @Test func aCompanionWhoseLinkDroppedDialsOneNewLink() async throws {
+        let dials = CompanionDials(delay: .milliseconds(5))
+        let companion = LazySSHCompanion { try await dials.open() }
+        try await companion.resolve().close()
+
+        async let first = companion.resolve()
+        async let second = companion.resolve()
+        let links = try await [first, second]
+
+        #expect(links[0] === links[1])
+        #expect(await companion.isConnected)
+        #expect(dials.links.count == 2)
+    }
+
+    @Test(arguments: [false, true]) func aCompanionClosedWhileItDialsKeepsNoLink(abandoning: Bool) async throws {
+        let dials = CompanionDials(delay: .milliseconds(20))
+        let companion = LazySSHCompanion { try await dials.open() }
+        let caller = Task { try await companion.resolve() }
+        try await Self.eventually("the dial") { dials.begun == 1 }
+
+        if abandoning { await companion.abandon() } else { await companion.close() }
+
+        await #expect(throws: TransportError.self) { _ = try await caller.value }
+        await #expect(throws: TransportError.self) { _ = try await companion.resolve() }
+        #expect(dials.begun == 1)
+        for link in dials.links { #expect(await !link.isConnected) }
+    }
+
     // MARK: - The breaker
 
     private struct Unreachable: Error {}
@@ -199,6 +254,34 @@ struct FastEdgeTransportTests {
         }
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(try await breaker.attempt(Self.peer, for: "a") { 1 } == 1)
+    }
+}
+
+private final class CompanionDials: Sendable {
+    final class Link: CompanionLink {
+        private let open = Mutex(true)
+        var isConnected: Bool { open.withLock { $0 } }
+        func close() async throws { open.withLock { $0 = false } }
+        func abandon() async { open.withLock { $0 = false } }
+    }
+
+    private let state = Mutex((begun: 0, links: [Link]()))
+    private let delay: Duration
+
+    init(delay: Duration) { self.delay = delay }
+
+    var begun: Int { state.withLock { $0.begun } }
+    var links: [Link] { state.withLock { $0.links } }
+
+    /// Opens whether or not it is cancelled, as a dial past its last check does.
+    func open() async throws -> Link {
+        state.withLock { $0.begun += 1 }
+        try? await Task.sleep(for: delay)
+        return state.withLock {
+            let link = Link()
+            $0.links.append(link)
+            return link
+        }
     }
 }
 
