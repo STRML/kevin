@@ -408,6 +408,75 @@ struct ChatMarkdownRowTests {
     }
 }
 
+@MainActor
+@Suite("Chat timeline inside SwiftUI", .serialized)
+struct ChatTimelineViewTests {
+    /// A row that self-sizing resizes inside SwiftUI's update keeps drawing its old content: a pending message's status
+    /// line stayed blank under its bubble until something else laid the row out. Rows are applied outside that update.
+    @Test(arguments: [true, false])
+    func aPendingMessagesNewStatusLineIsDrawn(fromModel: Bool) async throws {
+        let entries = ChatTimelineFixture.entries(0..<6)
+        var echo = ChatPendingEcho(id: UUID(), text: "say KIWI", state: .sent)
+        let model = ChatTimelineModel()
+        let builder = ChatRowBuilder()
+        func timeline(revision: Int) async -> ChatTimelineView {
+            let input = ChatTimelineInput(entries: entries, pending: [echo])
+            if fromModel {
+                model.update(conversation: 1, input: input, isReady: true)
+                await model.settled()
+                return ChatTimelineView(timelineModel: model, followRequest: 0, actions: ChatTimelineActions())
+            }
+            let state = ChatTimelineState(
+                generation: 1, revision: revision, rows: await builder.rows(for: input), isReady: true)
+            return ChatTimelineView(state: state, followRequest: 0, actions: ChatTimelineActions())
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        let host = UIHostingController(rootView: await timeline(revision: 1))
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+        func newestCell() throws -> UICollectionViewCell {
+            let list = try #require(Self.list(in: host.view))
+            return try #require(list.visibleCells.filter { !$0.isHidden }.max { $0.frame.maxY < $1.frame.maxY })
+        }
+        let before = try newestCell().bounds.height
+
+        echo.state = .unconfirmed
+        host.rootView = await timeline(revision: 2)
+        for _ in 0..<100 where try newestCell().bounds.height <= before {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let cell = try newestCell()
+        #expect(cell.bounds.height > before)
+        #expect(Self.drawsAnything(in: cell.contentView, bottom: 12))
+    }
+
+    private static func list(in view: UIView) -> ChatCollectionView? {
+        (view as? ChatCollectionView) ?? view.subviews.lazy.compactMap { list(in: $0) }.first
+    }
+
+    /// Whether `view`'s layers hold anything in its bottom `band` points. Rendering a layer lays nothing out.
+    private static func drawsAnything(in view: UIView, bottom band: CGFloat) -> Bool {
+        let width = Int(view.bounds.width.rounded(.up))
+        let height = Int(band)
+        guard width > 0, let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        context.translateBy(x: 0, y: band)
+        context.scaleBy(x: 1, y: -1)
+        context.translateBy(x: 0, y: band - view.bounds.height)
+        view.layer.render(in: context)
+        guard let data = context.data else { return false }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        return (0..<(width * height)).contains { bytes[$0 * 4 + 3] > 0 }
+    }
+}
+
 @Suite("Chat timeline initial preposition and banner plans")
 struct ChatTimelineControllerPlanTests {
     @Test func initialEndPrepositionDefersZeroBoundsAndTargetsBottomBandWithoutTopRows() async throws {
