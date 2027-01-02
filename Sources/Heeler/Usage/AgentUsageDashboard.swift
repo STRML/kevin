@@ -117,6 +117,7 @@ struct AgentUsageDashboard: View {
         .toolbar {
             if isWide {
                 ToolbarItem(placement: .topBarTrailing) { widePicker }
+                ToolbarItem(placement: .topBarTrailing) { AgentUsageThresholdMenu() }
                 if !showsLimits {
                     ToolbarItem(placement: .topBarTrailing) {
                         rangePicker.fixedSize(horizontal: true, vertical: false)
@@ -259,6 +260,7 @@ struct AgentUsageDashboard: View {
                 failureBanner(host, isOnlyHost: scope.included.count == 1)
             }
             accountsNotice
+            AgentUsageThresholdBanner(hosts: scope.included)
             if isWide {
                 AgentUsageWideColumns {
                     VStack(alignment: .leading, spacing: 0) {
@@ -274,6 +276,7 @@ struct AgentUsageDashboard: View {
                     wideBreakdown(scope)
                 }
                 .padding(.top, 30)
+                activeSessions(scope)
                 AgentUsageLimitsStrip(entries: scopedEntries.filter { entry in
                     scope.included.contains { $0.id == entry.id }
                 }) { showsLimits = true }
@@ -285,6 +288,7 @@ struct AgentUsageDashboard: View {
                 calendarCard(scope)
                 if showsHosts(scope) { hostsSection(scope) }
                 programsSection(scope)
+                activeSessions(scope)
                 breakdownSection(scope)
             }
             footer(scope)
@@ -411,6 +415,7 @@ struct AgentUsageDashboard: View {
                 String(localized: "Usage Limits"),
                 detail: scope.included.count > 1 && !chips.isEmpty ? String(localized: "per Host") : nil
             ) {
+                AgentUsageThresholdMenu()
                 Button {
                     isShowingLimits = true
                 } label: {
@@ -754,6 +759,15 @@ struct AgentUsageDashboard: View {
         .pickerStyle(.segmented)
     }
 
+    // MARK: Active Sessions
+
+    private func activeSessions(_ scope: AgentUsageScope) -> some View {
+        AgentUsageActiveSessionsSection(
+            hosts: scope.included,
+            records: Dictionary(uniqueKeysWithValues: scopedEntries.map { ($0.id, Set($0.servers.map(\.id))) }),
+            metric: metric)
+    }
+
     // MARK: Breakdown
 
     private func breakdownSection(_ scope: AgentUsageScope) -> some View {
@@ -959,6 +973,130 @@ struct AgentUsageDashboard: View {
     }
 }
 
+/// The open Agents of one program in one folder, and what that folder has
+/// recorded. A report carries no figures per session, so they share one row.
+struct AgentUsageActiveSessions: Equatable, Identifiable {
+    let hostID: Host.ID
+    let hostName: String
+    let program: String
+    let path: String
+    let count: Int
+    /// The folder's last 30 days; nil when the Host reports none for it.
+    let last30Days: AgentUsageReport.Summary?
+
+    var id: String { "\(hostID)\u{0}\(program)\u{0}\(path)" }
+
+    /// `records` names the Servers each Host's Agents are listed under. Only
+    /// programs the Host's report covers have a row, the largest figure first.
+    static func rows(
+        agents: [ConsoleAgent], hosts: [AgentUsageScope.IncludedHost], records: [Host.ID: Set<Host.ID>],
+        metric: AgentUsageMetric
+    ) -> [Self] {
+        hosts.flatMap { host in
+            let onHost = agents.filter { records[host.id]?.contains($0.hostID) == true }
+            return host.programs.flatMap { program -> [Self] in
+                let recorded = Dictionary(
+                    (program.tokenUsage.directories ?? []).map { (folder($0.path), $0.summary) },
+                    uniquingKeysWith: { first, _ in first })
+                let paths = onHost.filter { $0.agent.kind == program.program }.map { agent in
+                    let current = folder(agent.agent.cwd)
+                    guard recorded[current] == nil, let foreground = agent.agent.foregroundCwd.map(folder),
+                        recorded[foreground] != nil
+                    else { return current }
+                    return foreground
+                }
+                return Dictionary(grouping: paths.filter { !$0.isEmpty }, by: \.self).map { path, sessions in
+                    Self(
+                        hostID: host.id, hostName: host.name, program: program.program, path: path,
+                        count: sessions.count, last30Days: recorded[path])
+                }
+            }
+        }
+        .sorted { lhs, rhs in
+            let values = [lhs, rhs].map { $0.last30Days.map(metric.value(of:)) ?? -1 }
+            return values[0] == values[1] ? lhs.id < rhs.id : values[0] > values[1]
+        }
+    }
+
+    private static func folder(_ path: String) -> String {
+        path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
+}
+
+/// Its own view, so a status change in the Console redraws only this.
+private struct AgentUsageActiveSessionsSection: View {
+    let hosts: [AgentUsageScope.IncludedHost]
+    let records: [Host.ID: Set<Host.ID>]
+    let metric: AgentUsageMetric
+    @Environment(\.usageConsole) private var usageConsole
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let rows = AgentUsageActiveSessions.rows(
+            agents: usageConsole?.agents ?? [], hosts: hosts, records: records, metric: metric)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                (Text("Active Sessions").fontWeight(.semibold)
+                    + Text(" · \(String(localized: "Last 30 days"))").foregroundStyle(.secondary))
+                    .font(.subheadline)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 4)
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        if row != rows.first { Divider().padding(.leading, 18) }
+                        rowView(row)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .background(
+                    Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24, style: .continuous))
+                Text("Each figure covers every session recorded in that folder.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+            }
+            .padding(.top, 26)
+        }
+    }
+
+    private func rowView(_ row: AgentUsageActiveSessions) -> some View {
+        let name = (row.path as NSString).lastPathComponent
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(AgentUsageStyle.color(for: row.program))
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name.isEmpty ? row.path : name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(detail(row))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let summary = row.last30Days {
+                Text(AgentUsageStyle.value(summary, metric: metric, locale: locale))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+            } else {
+                Text("Nothing recorded").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minHeight: 56)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func detail(_ row: AgentUsageActiveSessions) -> String {
+        let sessions = row.count == 1
+            ? String(localized: "1 session")
+            : String(localized: "\(row.count.formatted()) sessions")
+        let program = AgentUsageReport.Program.displayName(for: row.program)
+        return ([program, sessions] + (hosts.count > 1 ? [row.hostName] : [])).joined(separator: " · ")
+    }
+}
+
 /// The day a calendar tap opened, and the days its sheet can step through.
 struct AgentUsageDaySelection: Identifiable, Equatable {
     var day: String
@@ -976,7 +1114,10 @@ private struct AgentUsageSubtitle: ViewModifier {
     private var text: String? {
         if scope.refreshing { return String(localized: "Refreshing") }
         let oldest = scope.included.compactMap { $0.report.generatedAt.flatMap(Self.iso8601Formatter.date(from:)) }.min()
-        return oldest.map { String(localized: "Updated \($0.formatted(date: .omitted, time: .shortened))") }
+        return oldest.map { date in
+            let isToday = Calendar.current.isDateInToday(date)
+            return String(localized: "Updated \(date.formatted(date: isToday ? .omitted : .abbreviated, time: .shortened))")
+        }
     }
 
     func body(content: Content) -> some View {

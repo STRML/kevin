@@ -726,7 +726,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             if isSpeaking {
                 speechQueue.cancelAll()
             }
-        case .play:
+        case .play, .nextTrack, .previousTrack:
             break
         }
     }

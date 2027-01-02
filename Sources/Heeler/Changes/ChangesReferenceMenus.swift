@@ -12,6 +12,8 @@ struct ChangesReferenceActions {
     }
 
     let pathAvailability: PathAvailability
+    /// The lines that show a comment's mark.
+    let commentedLineIDs: Set<DiffLine.ID>
     private let store: ChangesStore
     private let file: ChangedFile?
 
@@ -26,6 +28,7 @@ struct ChangesReferenceActions {
     private init(store: ChangesStore, file: ChangedFile?, path: String?) {
         self.store = store
         self.file = file
+        commentedLineIDs = file == nil ? store.commentedLineIDs : []
         if let path {
             pathAvailability = store.insertReference != nil && ChangesReference.insertion(path) != nil
                 ? .copyAndInsert : .copy
@@ -46,6 +49,8 @@ struct ChangesReferenceActions {
     func copyHunk(_ id: DiffHunk.ID) { store.copyHunk(id) }
     func copyHunk(containingLine id: DiffLine.ID) { store.copyHunk(containingLine: id) }
     func insertLine(_ id: DiffLine.ID) { store.insert(line: id) }
+    func commentOnLine(_ id: DiffLine.ID) { store.beginReviewComment(onLine: id) }
+    func commentOnHunk(_ id: DiffHunk.ID) { store.beginReviewComment(onHunk: id) }
 }
 
 extension EnvironmentValues {
@@ -132,8 +137,10 @@ private struct DiffHunkReferenceMenu: ViewModifier {
         if let actions {
             content
                 .contextMenu {
+                    Button("Comment on Hunk", systemImage: "text.bubble") { actions.commentOnHunk(hunkID) }
                     Button("Copy Hunk", systemImage: "doc.on.doc") { actions.copyHunk(hunkID) }
                 }
+                .accessibilityAction(named: "Comment on Hunk") { actions.commentOnHunk(hunkID) }
                 .accessibilityAction(named: "Copy Hunk") { actions.copyHunk(hunkID) }
         } else {
             content
@@ -147,16 +154,27 @@ private struct DiffLineContextMenu: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         if let actions {
-            content.contextMenu {
-                Button("Copy Line", systemImage: "doc.on.doc") { actions.copyLine(lineID) }
-                Button("Copy Hunk", systemImage: "doc.on.doc") { actions.copyHunk(containingLine: lineID) }
-                if actions.pathAvailability != .unavailable {
-                    Button("Copy Path", systemImage: "doc.on.doc") { actions.copyPath() }
+            content
+                .overlay(alignment: .topTrailing) {
+                    if actions.commentedLineIDs.contains(lineID) {
+                        Image(systemName: "text.bubble.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.trailing, 4)
+                            .accessibilityHidden(true)
+                    }
                 }
-                if actions.pathAvailability == .copyAndInsert {
-                    Button("Insert Line Reference", systemImage: "text.insert") { actions.insertLine(lineID) }
+                .contextMenu {
+                    Button("Comment on Line", systemImage: "text.bubble") { actions.commentOnLine(lineID) }
+                    Button("Copy Line", systemImage: "doc.on.doc") { actions.copyLine(lineID) }
+                    Button("Copy Hunk", systemImage: "doc.on.doc") { actions.copyHunk(containingLine: lineID) }
+                    if actions.pathAvailability != .unavailable {
+                        Button("Copy Path", systemImage: "doc.on.doc") { actions.copyPath() }
+                    }
+                    if actions.pathAvailability == .copyAndInsert {
+                        Button("Insert Line Reference", systemImage: "text.insert") { actions.insertLine(lineID) }
+                    }
                 }
-            }
         } else {
             // A standalone diff has no owner for actions. Even an empty
             // contextMenu installs interaction machinery on every lazy row.
@@ -171,6 +189,7 @@ private struct DiffLineAccessibilityActions: ViewModifier {
     @Environment(\.changesReferenceActions) private var actions
 
     private enum Action {
+        case comment
         case copyLine
         case copyHunk
         case copyPath
@@ -184,17 +203,20 @@ private struct DiffLineAccessibilityActions: ViewModifier {
             switch actions.pathAvailability {
             case .copyAndInsert:
                 content
+                    .accessibilityAction(named: name(.comment)) { actions.commentOnLine(lineID) }
                     .accessibilityAction(named: name(.copyLine)) { actions.copyLine(lineID) }
                     .accessibilityAction(named: name(.copyHunk)) { actions.copyHunk(containingLine: lineID) }
                     .accessibilityAction(named: name(.copyPath)) { actions.copyPath() }
                     .accessibilityAction(named: name(.insertLineReference)) { actions.insertLine(lineID) }
             case .copy:
                 content
+                    .accessibilityAction(named: name(.comment)) { actions.commentOnLine(lineID) }
                     .accessibilityAction(named: name(.copyLine)) { actions.copyLine(lineID) }
                     .accessibilityAction(named: name(.copyHunk)) { actions.copyHunk(containingLine: lineID) }
                     .accessibilityAction(named: name(.copyPath)) { actions.copyPath() }
             case .unavailable:
                 content
+                    .accessibilityAction(named: name(.comment)) { actions.commentOnLine(lineID) }
                     .accessibilityAction(named: name(.copyLine)) { actions.copyLine(lineID) }
                     .accessibilityAction(named: name(.copyHunk)) { actions.copyHunk(containingLine: lineID) }
             }
@@ -207,6 +229,9 @@ private struct DiffLineAccessibilityActions: ViewModifier {
     /// translated.
     private func name(_ action: Action) -> Text {
         switch (action, qualifier) {
+        case (.comment, nil): Text("Comment on Line")
+        case (.comment, .removed?): Text("Comment on Removed Line")
+        case (.comment, .added?): Text("Comment on Added Line")
         case (.copyLine, nil): Text("Copy Line")
         case (.copyLine, .removed?): Text("Copy Removed Line")
         case (.copyLine, .added?): Text("Copy Added Line")

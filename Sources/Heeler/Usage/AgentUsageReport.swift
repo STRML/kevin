@@ -2,8 +2,8 @@ import Foundation
 
 /// The plugin's small `usage` v1 response. Unknown fields are deliberately
 /// ignored so newer plugins can add data without breaking older apps.
-struct AgentUsageReport: Decodable, Equatable, Sendable {
-    struct Scan: Decodable, Equatable, Sendable {
+struct AgentUsageReport: Codable, Equatable, Sendable {
+    struct Scan: Codable, Equatable, Sendable {
         let state: String
         let coveredFrom: String?
         let coveredThrough: String?
@@ -13,7 +13,7 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
         let unreadableFiles: Int?
     }
 
-    struct Tokens: Decodable, Equatable, Sendable {
+    struct Tokens: Codable, Equatable, Sendable {
         let input: Int64
         let cacheRead: Int64
         let cacheWrite: Int64
@@ -23,26 +23,26 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
         let total: Int64
     }
 
-    struct Summary: Decodable, Equatable, Sendable {
+    struct Summary: Codable, Equatable, Sendable {
         let tokens: Tokens
         let estimatedCostUSD: Double?
         let unpricedTokens: Int64?
     }
 
-    struct Totals: Decodable, Equatable, Sendable {
+    struct Totals: Codable, Equatable, Sendable {
         let today: Summary
         let last7Days: Summary
         let last30Days: Summary
     }
 
-    struct Daily: Decodable, Equatable, Sendable {
+    struct Daily: Codable, Equatable, Sendable {
         let date: String
         let tokens: Tokens
         let estimatedCostUSD: Double?
         let unpricedTokens: Int64?
     }
 
-    struct Model: Decodable, Equatable, Sendable {
+    struct Model: Codable, Equatable, Sendable {
         let model: String
         let priced: Bool
         let tokens: Tokens
@@ -50,15 +50,15 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
         let unpricedTokens: Int64
     }
 
-    struct Directory: Decodable, Equatable, Sendable {
+    struct Directory: Codable, Equatable, Sendable {
         let path: String
         let tokens: Tokens
         let estimatedCostUSD: Double?
         let unpricedTokens: Int64
     }
 
-    struct Program: Decodable, Equatable, Sendable {
-        struct TokenUsage: Decodable, Equatable, Sendable {
+    struct Program: Codable, Equatable, Sendable {
+        struct TokenUsage: Codable, Equatable, Sendable {
             let state: String
             let reason: String?
             let totals: Totals?
@@ -66,8 +66,8 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
             let models: [Model]?
             let directories: [Directory]?
         }
-        struct UsageLimits: Decodable, Equatable, Sendable {
-            struct Window: Decodable, Equatable, Sendable, Identifiable {
+        struct UsageLimits: Codable, Equatable, Sendable {
+            struct Window: Codable, Equatable, Sendable, Identifiable {
                 let id: String
                 let label: String?
                 let durationMinutes: Int?
@@ -116,8 +116,8 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
 
     /// One Claude Code config directory the plugin reads usage from
     /// (ADR 0030). Only `ok` Accounts carry figures.
-    struct Account: Decodable, Equatable, Sendable, Identifiable {
-        enum State: Equatable, Sendable {
+    struct Account: Codable, Equatable, Sendable, Identifiable {
+        enum State: Encodable, Equatable, Sendable {
             case ok
             /// Its directory does not exist or is not a directory.
             case missing
@@ -135,6 +135,17 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
                 case "duplicate": self = .duplicate
                 case "overLimit": self = .overLimit
                 default: self = .other(value)
+                }
+            }
+
+            func encode(to encoder: any Encoder) throws {
+                var container = encoder.singleValueContainer()
+                switch self {
+                case .ok: try container.encode("ok")
+                case .missing: try container.encode("missing")
+                case .duplicate: try container.encode("duplicate")
+                case .overLimit: try container.encode("overLimit")
+                case .other(let value): try container.encode(value)
                 }
             }
         }
@@ -176,8 +187,8 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
 
     /// A directory the plugin offers as an Account: from a running Agent's
     /// environment or the home folder listing.
-    struct AccountSuggestion: Decodable, Equatable, Sendable, Identifiable {
-        enum Source: Equatable, Sendable {
+    struct AccountSuggestion: Codable, Equatable, Sendable, Identifiable {
+        enum Source: Encodable, Equatable, Sendable {
             /// `CLAUDE_CONFIG_DIR` of a running Claude Code Agent.
             case agent
             /// A `.claude*` directory in the home or config folder.
@@ -190,6 +201,15 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
                 case "agent": self = .agent
                 case "home": self = .home
                 default: self = .other(value)
+                }
+            }
+
+            func encode(to encoder: any Encoder) throws {
+                var container = encoder.singleValueContainer()
+                switch self {
+                case .agent: try container.encode("agent")
+                case .home: try container.encode("home")
+                case .other(let value): try container.encode(value)
                 }
             }
         }
@@ -223,7 +243,7 @@ struct AgentUsageReport: Decodable, Equatable, Sendable {
     let runtime: String
     let generatedAt: String?
     let timeZone: String?
-    let refreshing: Bool?
+    var refreshing: Bool?
     let pricingVersion: String?
     let scan: Scan?
     var programs: [Program]?

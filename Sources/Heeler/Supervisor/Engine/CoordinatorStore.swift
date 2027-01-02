@@ -812,6 +812,24 @@ final class CoordinatorStore {
         await applyGateOutcome(outcome)
     }
 
+    /// Drops what waits for approval before Drive Mode moves to another
+    /// Agent, and ends the turn under way, which could stage more for the
+    /// Agent left behind. The gate is disarmed before this first suspends,
+    /// even while `pendingAction` does not show what a turn staged there, and
+    /// again once the turn has ended.
+    func cancelPendingActionForNavigation() async {
+        let turn = activeTurnTask
+        let wasWaiting = gate.pendingAction != nil || pendingAction != nil
+        guard wasWaiting || turn != nil else { return }
+        gate.cancelPendingAction()
+        pendingAction = nil
+        await bargeIn()
+        await turn?.value
+        gate.cancelPendingAction()
+        refreshPendingAction()
+        if wasWaiting { backend.recordExternalOutcome("User cancelled the pending action.") }
+    }
+
     func selectCandidate(_ index: Int) async {
         guard let action = pendingAction else { return }
         await stopConfirmationSpeechForForegroundTap()

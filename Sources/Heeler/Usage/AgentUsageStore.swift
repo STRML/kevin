@@ -88,17 +88,13 @@ final class AgentUsageStore {
     nonisolated static let maximumRetryInterval: Duration = .seconds(30)
 
     private var snapshotState: State = .idle
-    /// Whether the shown report's query asked for Claude Code limits.
-    private var snapshotIncludesClaudeLimits = false
-    /// Whether the shown report's query asked for Codex limits.
-    private var snapshotIncludesCodexLimits = true
-    /// Whether the shown report's query asked for Antigravity limits.
-    private var snapshotIncludesAgyLimits = true
+    /// The limits the shown report's query asked for.
+    private var snapshotLimits = AgentUsageLimitsChoice()
     var state: State {
         guard case .available(var report) = snapshotState else { return snapshotState }
         if !limits.claude {
             report = report.hidingClaudeLimits()
-        } else if !snapshotIncludesClaudeLimits {
+        } else if !snapshotLimits.claude {
             // The toggle turned on after this report: its "off" reading is no
             // longer this device's choice while the re-query is underway, and
             // a failed re-query must not leave it reading.
@@ -106,12 +102,12 @@ final class AgentUsageStore {
         }
         if !limits.codex {
             report = report.hidingCodexLimits()
-        } else if !snapshotIncludesCodexLimits {
+        } else if !snapshotLimits.codex {
             report = refreshFailure == nil ? report.readingCodexLimits() : report.failedCodexLimits()
         }
         if !limits.agy {
             report = report.hidingAgyLimits()
-        } else if !snapshotIncludesAgyLimits {
+        } else if !snapshotLimits.agy {
             report = refreshFailure == nil ? report.readingAgyLimits() : report.failedAgyLimits()
         }
         return .available(report)
@@ -150,6 +146,8 @@ final class AgentUsageStore {
     /// Whether a failed refresh is retried without another pull.
     var isRetryingRefresh: Bool { refreshFailure != nil && pollingInterval != nil }
 
+    @ObservationIgnored private let hostID: Host.ID
+    @ObservationIgnored private let cache: AgentUsageReportCache?
     @ObservationIgnored private let read: @MainActor (String, Bool, Bool, Bool, Bool) async throws -> Reading
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var request: UUID?
@@ -173,7 +171,7 @@ final class AgentUsageStore {
                     over: transport, timeZone: timeZone, claudeLimits: claudeLimits,
                     codexLimits: codexLimits, agyLimits: agyLimits)
             }
-        }, limits: limits, sleep: sleep)
+        }, limits: limits, cache: nil, sleep: sleep)
     }
 
     /// A store whose reads learn no plugin version: whether the plugin has
@@ -183,7 +181,7 @@ final class AgentUsageStore {
         read: @escaping @MainActor (String, Bool) async throws -> State) {
         self.init(hostID: hostID, reader: Reader { timeZone, claudeLimits, _, _ in
             Reading(state: try await read(timeZone, claudeLimits), pluginVersion: nil)
-        }, limits: limits, sleep: sleep)
+        }, limits: limits, cache: nil, sleep: sleep)
     }
 
     convenience init(hostID: Host.ID, limits: AgentUsageLimitsChoice = AgentUsageLimitsChoice(),
@@ -191,7 +189,7 @@ final class AgentUsageStore {
         readWithAgy: @escaping @MainActor (String, Bool, Bool) async throws -> State) {
         self.init(hostID: hostID, reader: Reader { timeZone, claudeLimits, _, agyLimits in
             Reading(state: try await readWithAgy(timeZone, claudeLimits, agyLimits), pluginVersion: nil)
-        }, limits: limits, sleep: sleep)
+        }, limits: limits, cache: nil, sleep: sleep)
     }
 
     /// How a store reads its Host: the time zone and whether to ask for
@@ -224,11 +222,55 @@ final class AgentUsageStore {
     }
 
     /// Console uses weak captures here so its retained stores cannot keep it alive.
+    /// Starts from the Host's cached reading, when `cache` has one.
     init(hostID: Host.ID, reader: Reader, limits: AgentUsageLimitsChoice = AgentUsageLimitsChoice(),
+        cache: AgentUsageReportCache? = .standard,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.hostID = hostID
         read = reader.read
+        self.cache = cache
         self.sleep = sleep
         self.limits = limits
+        showCachedReading()
+    }
+
+    /// Shown as refreshing until the Host answers, so `AgentUsageHost` reads
+    /// the Host through another of its Servers that has answered.
+    private func showCachedReading() {
+        do {
+            guard let cached = try cache?.reading(for: hostID) else { return }
+            var report = cached.report
+            report.refreshing = true
+            snapshotState = .available(report)
+            snapshotLimits = cached.limits
+            readAt = cached.readAt
+        } catch {
+            logCacheFailure(error, doing: "read")
+        }
+    }
+
+    /// Keeps the last settled report. One still refreshing leaves the earlier
+    /// reading, and an answer that is no report replaces it with nothing.
+    private func cacheReading() {
+        do {
+            switch snapshotState {
+            case .available(let report):
+                guard report.refreshing != true, let readAt else { return }
+                try cache?.save(.init(report: report, readAt: readAt, limits: snapshotLimits), for: hostID)
+            case .failed:
+                return
+            default:
+                try cache?.remove(hostID)
+            }
+        } catch {
+            logCacheFailure(error, doing: "update")
+        }
+    }
+
+    private func logCacheFailure(_ error: any Error, doing action: String) {
+        AppLog.event(
+            .warn, .app, "Usage cache failed",
+            fields: ["action": action, "error": String(describing: type(of: error)), "code": "\((error as NSError).code)"])
     }
 
     /// Reads, then keeps reading while the plugin's worker is refreshing or
@@ -323,14 +365,13 @@ final class AgentUsageStore {
         accountChangeWrites = [:]
         endRefresh()
         snapshotState = .idle
-        snapshotIncludesClaudeLimits = false
-        snapshotIncludesCodexLimits = true
-        snapshotIncludesAgyLimits = true
+        snapshotLimits = AgentUsageLimitsChoice()
         refreshFailure = nil
         readAt = nil
         pluginVersion = nil
         consecutiveFailures = 0
         consecutiveWaits = 0
+        cacheReading()
         didChange?()
     }
 
@@ -528,9 +569,7 @@ final class AgentUsageStore {
             consecutiveFailures += 1
         } else {
             snapshotState = next
-            snapshotIncludesClaudeLimits = claudeLimits
-            snapshotIncludesCodexLimits = codexLimits
-            snapshotIncludesAgyLimits = agyLimits
+            snapshotLimits = AgentUsageLimitsChoice(claude: claudeLimits, codex: codexLimits, agy: agyLimits)
             pluginVersion = reading.pluginVersion
             refreshFailure = nil
             readAt = .now
@@ -540,6 +579,7 @@ final class AgentUsageStore {
                     || next == .hostHelper(.waitingForTmux)
                     || next == .hostHelper(.waitingForRex))
                 ? consecutiveWaits + 1 : 0
+            cacheReading()
         }
         // This read shows the Account changes written before it started; a
         // failed one ends their wait all the same.
