@@ -436,13 +436,34 @@ struct QuestionFormTests {
         let store = try await Self.store(tui, request: Self.claudeRequest)
         let card = try Self.shownCard(store)
         store.keep(Self.filled(try #require(store.formDraft(for: card))), for: card)
-        var next = Self.claudeRequest
-        next.callID = "toolu_next"
-        next.entryID = ChatEntryID("tool:toolu_next")
-        store.update(transcript: ChatTranscript(entries: [], pendingRequests: [next]))
+        store.update(transcript: Self.askedAgain)
         await store.refresh()
 
         #expect(store.formDraft(for: try Self.shownCard(store))?.answers == nil)
+    }
+
+    /// Whether the store has read the next call's form yet or not.
+    @Test(arguments: [false, true])
+    func answersNeverGoToAnotherCallsForm(storeHasReadIt: Bool) async throws {
+        let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
+        let store = try await Self.store(tui, request: Self.claudeRequest)
+        let card = try Self.shownCard(store)
+        let draft = Self.filled(try #require(store.formDraft(for: card)))
+        store.update(transcript: Self.askedAgain)
+        if storeHasReadIt { await store.refresh() }
+
+        await store.submit(draft, shownCard: card)
+
+        #expect(await tui.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+    }
+
+    /// `claudeRequest` answered, and a call with the same questions open.
+    private static var askedAgain: ChatTranscript {
+        var next = claudeRequest
+        next.callID = "toolu_next"
+        next.entryID = ChatEntryID("tool:toolu_next")
+        return ChatTranscript(entries: [], pendingRequests: [next])
     }
 
     /// A later page is a form only after Kevin's own submit stopped there,
