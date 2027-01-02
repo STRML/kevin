@@ -9,7 +9,9 @@ actor CmuxFastEdgeExec: CmuxHostExec {
     private let peer: FastEdgePeer
     private let client: String
     private let deviceKey: NoiseIK.KeyPair
-    private var initialChannel: CmuxFastEdgeChannel?
+    /// The channel the loop runs on, or will once it starts.
+    private var channel: CmuxFastEdgeChannel
+    private var isHandedOut = false
     private let companionSSH: LazySSHCompanion
 
     init(
@@ -26,7 +28,7 @@ actor CmuxFastEdgeExec: CmuxHostExec {
         self.peer = peer
         self.client = client
         self.deviceKey = deviceKey
-        self.initialChannel = initialChannel
+        channel = initialChannel
         self.companionSSH = companionSSH
     }
 
@@ -35,14 +37,17 @@ actor CmuxFastEdgeExec: CmuxHostExec {
         return try await ssh.runCmuxProbe(script)
     }
 
+    var hasOpenChannel: Bool {
+        get async { await channel.isOpen }
+    }
+
     func openCmuxHostLoop(_ script: Data) async throws -> any WindowsTerminalExecChannel {
-        if let preconnected = initialChannel {
-            initialChannel = nil
-            if await preconnected.isOpen {
-                return preconnected
-            }
+        if !isHandedOut {
+            isHandedOut = true
+            let preconnected = channel
+            if await preconnected.isOpen { return preconnected }
         }
-        return try await CmuxFastEdgeChannel.connect(
+        let opened = try await CmuxFastEdgeChannel.connect(
             host: host,
             port: peer.port,
             overlay: overlay,
@@ -50,12 +55,14 @@ actor CmuxFastEdgeExec: CmuxHostExec {
             client: client,
             deviceKey: deviceKey,
             timeout: .seconds(5))
+        channel = opened
+        return opened
     }
 
     func closeInitialIfUnused() async {
-        guard let unused = initialChannel else { return }
-        initialChannel = nil
-        await unused.abandon()
+        guard !isHandedOut else { return }
+        isHandedOut = true
+        await channel.abandon()
     }
 }
 
@@ -70,6 +77,10 @@ actor LazySSHCompanion {
 
     init(settings: SSHTransportSettings) {
         self.settings = settings
+    }
+
+    var isConnected: Bool {
+        get async { await connection?.isConnected ?? false }
     }
 
     func warmInBackground() {
@@ -172,22 +183,20 @@ actor LazySSHCompanion {
     }
 }
 
-/// Companion `HostHelperConnection` resolved from `CmuxFastTransport`'s lazy SSH link.
-struct ResolvedCmuxHelperConnection: HostHelperConnection {
-    private let ssh: HeelerSSHTransport
-
-    init(_ ssh: HeelerSSHTransport) {
-        self.ssh = ssh
-    }
-
-    nonisolated var hostServices: any HostServices { ssh }
-    nonisolated var hostHelperHost: any HostHelperHost { ssh }
+/// A cmux transport's companion SSH link, closed by closing the whole transport.
+struct CmuxHostHelperConnection: HostHelperConnection {
+    let transport: any CmuxTransport
+    let hostServices: any HostServices
+    let hostHelperHost: any HostHelperHost
 
     func close() async throws {
-        // Owned by `CmuxFastTransport`'s companion; callers closing a borrowed
-        // helper connection must not tear down the live transport.
+        try await transport.close()
     }
 }
+
+/// No route the Host's connections may take reaches the fast edge. It says
+/// nothing about whether the edge answers.
+struct FastEdgeRouteUnavailable: Error {}
 
 /// 2-RTT Noise IK cmux transport talking directly to the Mac Host Helper's
 /// fast-edge listener, while warming SSH lazily in the background for SFTP/git.
@@ -209,49 +218,51 @@ actor CmuxFastTransport: CmuxTransport {
         deviceKeyStore: FastEdgeDeviceKeyStore = .shared,
         timeout: Duration = fastConnectTimeout
     ) async throws -> CmuxFastTransport {
-        let candidates = settings.routes.enumerated().filter { $0.element.jump == nil }
-        guard !candidates.isEmpty else {
-            throw TransportError.sshUnreachable(detail: String(localized: "No direct fast-edge route available."))
-        }
-        let preferredIndex: Int?
-        if let lease = settings.routeLease,
-           let preferred = await lease.leases.lastWinningRoute(for: lease.host),
-           candidates.contains(where: { $0.offset == preferred })
-        {
-            preferredIndex = preferred
-        } else {
-            preferredIndex = nil
-        }
-
         let deviceKey = deviceKeyStore.keyPair()
-        let (winningIndex, route, channel) = try await raceRoutes(
-            candidates: candidates.map { ($0.offset, $0.element) },
-            preferredIndex: preferredIndex,
-            peer: peer,
-            client: viewports.client,
-            deviceKey: deviceKey,
-            timeout: timeout)
-
-        let companion = LazySSHCompanion(settings: settings)
-        let exec = CmuxFastEdgeExec(
-            host: route.host,
-            overlay: route.overlay,
-            peer: peer,
-            client: viewports.client,
-            deviceKey: deviceKey,
-            initialChannel: channel,
-            companionSSH: companion)
-        let transport = CmuxFastTransport(
-            routeID: route.id,
-            exec: exec,
-            viewports: viewports,
-            companionSSH: companion)
-        if let lease = settings.routeLease {
-            await transport.holdRouteLease(lease, routeIndex: winningIndex)
+        let lease = settings.routeLease
+        let lastWinner = await lease?.leases.lastWinningRoute(for: lease.host)
+        let dial: @Sendable (Int?) async throws -> (connection: CmuxFastTransport, route: Int) = { leased in
+            let candidates = try candidates(among: settings.routes, following: leased)
+            let (index, route, channel) = try await raceRoutes(
+                candidates: candidates,
+                preferredIndex: candidates.first { $0.0 == lastWinner }?.0,
+                peer: peer,
+                client: viewports.client,
+                deviceKey: deviceKey,
+                timeout: timeout)
+            let companion = LazySSHCompanion(settings: settings)
+            let exec = CmuxFastEdgeExec(
+                host: route.host,
+                overlay: route.overlay,
+                peer: peer,
+                client: viewports.client,
+                deviceKey: deviceKey,
+                initialChannel: channel,
+                companionSSH: companion)
+            return (
+                CmuxFastTransport(routeID: route.id, exec: exec, viewports: viewports, companionSSH: companion), index
+            )
         }
-        // Warm SSH silently in the background AFTER fast-edge holds the lease.
-        await companion.warmInBackground()
+        let transport: CmuxFastTransport
+        if let lease {
+            transport = try await lease.leases.connect(
+                to: lease.host, dial: dial, isAlive: { await $0.isConnected }, close: { await $0.abandon() })
+        } else {
+            transport = try await dial(nil).connection
+        }
+        // SSH dials only once the fast edge holds the Host's route, so it follows.
+        await transport.companionSSH.warmInBackground()
         return transport
+    }
+
+    /// The routes the fast edge may take: the one the Host's connections hold
+    /// (ADR 0058), or with none held, each that needs no Jump Host.
+    static func candidates(among routes: [SSHRoute], following leased: Int?) throws -> [(Int, SSHRoute)] {
+        let candidates = routes.enumerated().filter { index, route in
+            route.jump == nil && (leased == nil || index == leased)
+        }
+        guard !candidates.isEmpty else { throw FastEdgeRouteUnavailable() }
+        return candidates.map { ($0.offset, $0.element) }
     }
 
     private static func raceRoutes(
@@ -361,25 +372,6 @@ actor CmuxFastTransport: CmuxTransport {
         }
     }
 
-    func holdRouteLease(_ lease: HostRouteLease, routeIndex: Int) async {
-        await Self.registerRouteLease(lease, routeIndex: routeIndex) { [weak self] in
-            guard let self else { return false }
-            return await self.isConnected
-        }
-    }
-
-    static func registerRouteLease(
-        _ lease: HostRouteLease,
-        routeIndex: Int,
-        isAlive: @escaping HostRouteLeases.Liveness
-    ) async {
-        let settled = await lease.leases.hold(routeIndex, for: lease.host, while: isAlive)
-        if settled != routeIndex {
-            await lease.leases.move(lease.host, to: routeIndex)
-            _ = await lease.leases.hold(routeIndex, for: lease.host, while: isAlive)
-        }
-    }
-
     private init(
         routeID: UUID?,
         exec: CmuxFastEdgeExec,
@@ -393,7 +385,11 @@ actor CmuxFastTransport: CmuxTransport {
     }
 
     var isConnected: Bool {
-        get async { !closed }
+        get async {
+            guard !closed else { return false }
+            if await exec.hasOpenChannel { return true }
+            return await companionSSH.isConnected
+        }
     }
 
     func resolveHostServices() async throws -> any HostServices {
@@ -411,10 +407,13 @@ actor CmuxFastTransport: CmuxTransport {
     }
 
     func resolveHostHelperConnection() async throws -> any HostHelperConnection {
-        guard !closed else {
-            throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection is closed."))
+        do {
+            let ssh = try await companionSSH.resolve()
+            return CmuxHostHelperConnection(transport: self, hostServices: ssh, hostHelperHost: ssh)
+        } catch {
+            await abandon()
+            throw error
         }
-        return ResolvedCmuxHelperConnection(try await companionSSH.resolve())
     }
 
     func status() async throws -> CmuxStatus {

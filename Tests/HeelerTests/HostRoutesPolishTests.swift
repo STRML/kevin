@@ -188,7 +188,7 @@ struct HostRoutesPolishTests {
         #expect(HostRouteUpgrade.candidates(among: routes, holding: 2).isEmpty)
     }
 
-    // MARK: - CmuxFastTransport direct-first stagger and lease hold
+    // MARK: - CmuxFastTransport direct-first stagger
 
     @Test func directFirstStaggerLetsDirectWinBeforeOverlayDials() async throws {
         let direct = SSHRoute(host: "192.168.1.50", port: 22)
@@ -241,30 +241,6 @@ struct HostRoutesPolishTests {
         #expect(winnerIndex == 1)
         #expect(winnerRoute.host == "100.64.0.50")
         #expect(elapsed < .seconds(2))
-    }
-
-    @Test func registerRouteLeasePreservesSiblingHolderWhenSecondLinkCloses() async {
-        let clock = Mutex(ContinuousClock.now)
-        let leases = HostRouteLeases(now: { clock.withLock { $0 } })
-        let host = HostMachine.Connection(
-            Host(
-                username: "dev",
-                routes: [HostRoute(address: "192.168.1.50"), HostRoute(address: "100.64.0.50")]))
-        let lease = HostRouteLease(host: host, leases: leases)
-        let linkAAlive = Mutex(true)
-        let linkBAlive = Mutex(true)
-
-        await CmuxFastTransport.registerRouteLease(lease, routeIndex: 0) { linkAAlive.withLock { $0 } }
-        await CmuxFastTransport.registerRouteLease(lease, routeIndex: 0) { linkBAlive.withLock { $0 } }
-
-        // Link B closes while link A stays live; lease must survive past moveGrace.
-        linkBAlive.withLock { $0 = false }
-        clock.withLock { $0 = $0.advanced(by: HostRouteLeases.moveGrace + .seconds(5)) }
-        #expect(await leases.route(for: host) == 0)
-
-        // Once link A also closes, the lease is pruned.
-        linkAAlive.withLock { $0 = false }
-        #expect(await leases.route(for: host) == nil)
     }
 
     // MARK: - Direct Add Route persistence across HostMachine servers

@@ -13,7 +13,8 @@ protocol CmuxTransport: Sendable {
     /// Resolves this connection's exec and SFTP for the Host Helper.
     func resolveHostHelperHost() async throws -> any HostHelperHost
 
-    /// Resolves a `HostHelperConnection` for Host Helper installs and refreshes.
+    /// This transport as the connection of a caller that dialled it for the Host
+    /// Helper: closing it closes the transport, and a failure leaves none open.
     func resolveHostHelperConnection() async throws -> any HostHelperConnection
 
     /// Whether the SSH connection is up, whatever became of cmux.
