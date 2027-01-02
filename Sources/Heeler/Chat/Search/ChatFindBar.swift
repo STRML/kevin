@@ -1,13 +1,7 @@
 import Observation
 import SwiftUI
 
-/// Observable controller for Find-in-Chat. Wire into `AgentChatSurfaceView` with:
-/// ```swift
-/// @State private var findState = ChatFindState()
-/// // In toolbar/menu: Button("Find", systemImage: "magnifyingglass") { findState.present() }
-/// // Above/below header: if findState.isPresented { ChatFindBar(state: findState, onJump: { rowID in ... }) }
-/// // On rows change: .onChange(of: timeline.state.revision) { findState.updateRows(timeline.state.rows) }
-/// ```
+/// Observable controller for Find-in-Chat.
 @MainActor
 @Observable
 final class ChatFindState {
@@ -15,7 +9,6 @@ final class ChatFindState {
     var query = ""
     private(set) var result: ChatFindResult = .empty
     private(set) var currentIndex = 0
-    private(set) var scrollRequestNonce = 0
     private(set) var focusRequestNonce = 0
 
     var currentMatch: ChatFindMatch? {
@@ -59,7 +52,6 @@ final class ChatFindState {
     func nextMatch() -> ChatFindMatch? {
         guard !result.matches.isEmpty else { return nil }
         currentIndex = (currentIndex + 1) % result.matches.count
-        scrollRequestNonce &+= 1
         return result.matches[currentIndex]
     }
 
@@ -67,7 +59,6 @@ final class ChatFindState {
     func previousMatch() -> ChatFindMatch? {
         guard !result.matches.isEmpty else { return nil }
         currentIndex = (currentIndex - 1 + result.matches.count) % result.matches.count
-        scrollRequestNonce &+= 1
         return result.matches[currentIndex]
     }
 
@@ -75,7 +66,6 @@ final class ChatFindState {
     func selectMatch(at index: Int) -> ChatFindMatch? {
         guard result.matches.indices.contains(index) else { return nil }
         currentIndex = index
-        scrollRequestNonce &+= 1
         return result.matches[currentIndex]
     }
 
@@ -94,9 +84,6 @@ final class ChatFindState {
             currentIndex = kept
         } else {
             currentIndex = next.matches.count - 1
-            if !preservingMatch {
-                scrollRequestNonce &+= 1
-            }
         }
     }
 }

@@ -40,52 +40,22 @@ actor ChatSwarmMarkdownParser {
 
 // MARK: - Board Filter, Row & Model
 
-enum ChatSwarmBoardFilter: Equatable, Hashable, Sendable {
-    case all
-    case done
-    case stall
-    case channel(String)
-    case author(String)
+typealias ChatSwarmBoardFilter = SwarmPostFilter
 
+extension SwarmPostFilter {
     func matches(_ message: AgySwarmSnapshot.BoardMessage) -> Bool {
         switch self {
         case .all:
-            return true
+            true
         case .done:
-            return message.isMarkedDone
+            message.isMarkedDone
         case .stall:
-            return message.isMarkedStall
+            message.isMarkedStall
         case .channel(let name):
-            return message.channel == name
+            message.channel == name
         case .author(let name):
-            return message.agent.caseInsensitiveCompare(name) == .orderedSame
+            message.agent.caseInsensitiveCompare(name) == .orderedSame
         }
-    }
-
-    var scopeKey: String {
-        switch self {
-        case .all: "*"
-        case .done: "done"
-        case .stall: "stall"
-        case .channel(let name): "ch:\(name)"
-        case .author(let name): "au:\(name.lowercased())"
-        }
-    }
-
-    struct Option: Identifiable, Equatable, Sendable {
-        enum Kind: Equatable, Sendable {
-            case neutral
-            case done
-            case stall
-            case archivedChannel
-        }
-
-        let filter: ChatSwarmBoardFilter
-        let label: String
-        let count: Int?
-        let kind: Kind
-
-        var id: ChatSwarmBoardFilter { filter }
     }
 
     static func options(in swarm: AgySwarmSnapshot) -> [Option] {

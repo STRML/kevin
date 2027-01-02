@@ -298,45 +298,11 @@ struct ChatSwarmSheet: View {
         return swarm.boardPosts.filter { selectedFilter.matches($0) }
     }
 
-    private func boardFilterBar(options: [ChatSwarmBoardFilter.Option]) -> some View {
+    private func boardFilterBar(options: [SwarmPostFilter.Option]) -> some View {
         SwarmPostFilterBar(
-            options: options.map { option in
-                let mappedFilter: SwarmPostFilter =
-                    switch option.filter {
-                    case .all: .all
-                    case .done: .done
-                    case .stall: .stall
-                    case .channel(let name): .channel(name)
-                    case .author(let name): .author(name)
-                    }
-                let mappedKind: SwarmPostFilter.Option.Kind =
-                    switch option.kind {
-                    case .neutral: .neutral
-                    case .done: .done
-                    case .stall: .stall
-                    case .archivedChannel: .archivedChannel
-                    }
-                return SwarmPostFilter.Option(
-                    filter: mappedFilter, label: option.label, count: option.count, kind: mappedKind)
-            },
-            selection: {
-                switch selectedFilter {
-                case .all: .all
-                case .done: .done
-                case .stall: .stall
-                case .channel(let name): .channel(name)
-                case .author(let name): .author(name)
-                }
-            }(),
-            onSelect: { filter in
-                switch filter {
-                case .all: selectedFilter = .all
-                case .done: selectedFilter = .done
-                case .stall: selectedFilter = .stall
-                case .channel(let name): selectedFilter = .channel(name)
-                case .author(let name): selectedFilter = .author(name)
-                }
-            })
+            options: options,
+            selection: selectedFilter,
+            onSelect: { selectedFilter = $0 })
     }
 
     private func openPost(_ seq: Int) {

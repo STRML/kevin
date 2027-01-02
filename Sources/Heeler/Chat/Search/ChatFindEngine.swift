@@ -27,12 +27,16 @@ struct ChatFindMatch: Identifiable, Equatable, Sendable {
     /// UTF-16 range inside `snippet` corresponding to the matched substring.
     let snippetHighlight: Range<Int>
 
-    /// Builds an `AttributedString` for UI display with the match range bolded and highlighted.
+    /// Builds an `AttributedString` for UI display with the match range bolded.
     func attributedSnippet() -> AttributedString {
+        Self.attributedSnippet(snippet, highlight: snippetHighlight)
+    }
+
+    static func attributedSnippet(_ snippet: String, highlight: Range<Int>) -> AttributedString {
         var attributed = AttributedString(snippet)
         let utf16 = snippet.utf16
-        let start = min(max(0, snippetHighlight.lowerBound), utf16.count)
-        let end = min(max(start, snippetHighlight.upperBound), utf16.count)
+        let start = min(max(0, highlight.lowerBound), utf16.count)
+        let end = min(max(start, highlight.upperBound), utf16.count)
         guard start < end,
             let strStart = String.Index(utf16.index(utf16.startIndex, offsetBy: start), within: snippet),
             let strEnd = String.Index(utf16.index(utf16.startIndex, offsetBy: end), within: snippet),
@@ -59,9 +63,9 @@ struct ChatFindResult: Equatable, Sendable {
 }
 
 /// Pure, bounded, case-insensitive in-conversation search across `ChatRow` and
-/// `ChatEntry` text, tool outputs, and code blocks. Uses a zero-allocation UTF-8
-/// byte scanner for pure-ASCII queries and falls back to locale-neutral Unicode
-/// folding for non-ASCII queries.
+/// `ChatEntry` text, tool outputs, and code blocks. Uses a UTF-8 byte scan when
+/// both query and text are pure ASCII and falls back to locale-neutral Unicode
+/// folding otherwise.
 enum ChatFindEngine {
     static let defaultMaxMatches = 500
     static let defaultSnippetRadius = 48

@@ -70,7 +70,6 @@ final class SwarmHiveStore {
     @ObservationIgnored private var lastPostsTailStdout: Data?
     @ObservationIgnored private var lastBoardTailStdout: Data?
     @ObservationIgnored private var cachedMemberIDs: Set<String> = []
-    @ObservationIgnored private var knownBoardIDs: Set<SwarmPostID> = []
 
     init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
         self.source = .live(room: room)
@@ -341,7 +340,7 @@ final class SwarmHiveStore {
     private func mergeIntoBoard(_ messages: [SwarmRoomMessage]) -> Bool {
         guard !messages.isEmpty else { return false }
         var novel: [SwarmRoomMessage] = []
-        for message in messages where !knownBoardIDs.contains(.stream(message.id)) {
+        for message in messages where !board.knownIDs.contains(.stream(message.id)) {
             novel.append(message)
         }
         guard !novel.isEmpty else { return false }
@@ -349,7 +348,6 @@ final class SwarmHiveStore {
         next.merge(novel)
         guard next != board else { return false }
         board = next
-        knownBoardIDs = Set(next.posts.map(\.id))
         return true
     }
 
@@ -474,17 +472,14 @@ final class SwarmHiveStore {
     }
 
     /// Sends a room message to `"all"` / `"@all"` or specific `@member` recipients.
+    /// Blank targets are rejected rather than converted to a broadcast.
     /// Archived rooms are read-only and refuse posting.
     func sendMessage(recipients: String, body: String) async throws {
         guard !isArchived else { throw SwarmRoomsError.roomUnavailable }
-        guard let client = try await client() else { throw SwarmRoomsError.commandFailed }
-        let normalizedRecipients: String
         let trimmedTarget = recipients.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedTarget.isEmpty || trimmedTarget == "all" || trimmedTarget == "@all" {
-            normalizedRecipients = "all"
-        } else {
-            normalizedRecipients = trimmedTarget
-        }
+        guard !trimmedTarget.isEmpty else { throw SwarmRoomsError.invalidPost }
+        guard let client = try await client() else { throw SwarmRoomsError.commandFailed }
+        let normalizedRecipients = trimmedTarget == "@all" ? "all" : trimmedTarget
         try await client.post(room: room, recipients: normalizedRecipients, body: body)
     }
 

@@ -24,18 +24,7 @@ struct CrossTranscriptSearchHit: Identifiable, Equatable, Sendable {
     }
 
     func attributedSnippet() -> AttributedString {
-        var attributed = AttributedString(snippet)
-        let utf16 = snippet.utf16
-        let start = min(max(0, snippetHighlight.lowerBound), utf16.count)
-        let end = min(max(start, snippetHighlight.upperBound), utf16.count)
-        guard start < end,
-            let strStart = String.Index(utf16.index(utf16.startIndex, offsetBy: start), within: snippet),
-            let strEnd = String.Index(utf16.index(utf16.startIndex, offsetBy: end), within: snippet),
-            let attrStart = AttributedString.Index(strStart, within: attributed),
-            let attrEnd = AttributedString.Index(strEnd, within: attributed)
-        else { return attributed }
-        attributed[attrStart..<attrEnd].inlinePresentationIntent = .stronglyEmphasized
-        return attributed
+        ChatFindMatch.attributedSnippet(snippet, highlight: snippetHighlight)
     }
 }
 
@@ -53,8 +42,8 @@ struct CrossTranscriptSearchResult: Equatable, Sendable {
 ///
 /// Privacy invariant (G2): NEVER writes a secondary index, FTS database, or
 /// plaintext file to disk. Every query scans the existing protected cache
-/// directory directly, using a zero-allocation ASCII byte prefilter to skip
-/// non-matching multi-megabyte JSON documents before decoding.
+/// directory directly, using a raw-byte ASCII prefilter to skip non-matching
+/// JSON documents before decoding.
 actor CrossTranscriptSearchService {
     static let defaultMaxHits = 100
     static let defaultMaxHitsPerConversation = 5
@@ -65,8 +54,12 @@ actor CrossTranscriptSearchService {
         let formatVersion: Int
         let key: ChatCacheKey
         let baseEntryCount: Int
+        let baseLastEntryID: ChatEntryID?
+        let baseCoverageEnd: UInt64
+        let baseSavedAt: Date
         let dropLastCount: Int
         let appendedEntries: [ChatEntry]
+        let coverageEnd: UInt64
         let savedAt: Date
         let title: String?
     }
@@ -181,7 +174,7 @@ actor CrossTranscriptSearchService {
                 }
                 let deltaData = deltaFiles[stem].flatMap(Self.readDataSafely)
 
-                // Zero-allocation ASCII prefilter avoids decoding JSON documents that cannot match.
+                // Raw-byte ASCII prefilter avoids decoding JSON documents that cannot match.
                 let baseMayMatch = ChatFindEngine.mayContainASCII(query: trimmed, in: baseData)
                 let deltaMayMatch = deltaData.map { ChatFindEngine.mayContainASCII(query: trimmed, in: $0) } ?? false
                 guard baseMayMatch || deltaMayMatch else {
@@ -308,23 +301,29 @@ actor CrossTranscriptSearchService {
     }
 
     private static func applyDeltaLines(_ data: Data, to document: inout ChatCacheDocument, decoder: JSONDecoder) {
+        var candidate = document
         for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
             guard let record = try? decoder.decode(SearchDeltaRecord.self, from: Data(line)),
-                record.formatVersion == document.formatVersion,
-                record.key == document.key,
-                record.baseEntryCount == document.entries.count,
+                record.formatVersion == candidate.formatVersion,
+                record.key == candidate.key,
+                record.baseEntryCount == candidate.entries.count,
+                record.baseLastEntryID == candidate.entries.last?.id,
+                record.baseCoverageEnd == candidate.coverageEnd,
+                abs(record.baseSavedAt.timeIntervalSince(candidate.savedAt)) <= 0.001,
                 record.dropLastCount >= 0,
-                record.dropLastCount <= document.entries.count
+                record.dropLastCount <= candidate.entries.count
             else { return }
             if record.dropLastCount > 0 {
-                document.entries.removeLast(record.dropLastCount)
+                candidate.entries.removeLast(record.dropLastCount)
             }
             if !record.appendedEntries.isEmpty {
-                document.entries.append(contentsOf: record.appendedEntries)
+                candidate.entries.append(contentsOf: record.appendedEntries)
             }
-            document.savedAt = record.savedAt
-            document.title = record.title
+            candidate.coverageEnd = record.coverageEnd
+            candidate.savedAt = record.savedAt
+            candidate.title = record.title
         }
+        document = candidate
     }
 
     private static func loadTerminalIDMap(hostDir: URL, decoder: JSONDecoder) -> [String: String] {

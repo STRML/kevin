@@ -239,7 +239,7 @@ struct SwarmCardsTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: false))
+        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: false, onOpenPost: { _ in }))
         window.rootViewController = hosting
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -247,7 +247,7 @@ struct SwarmCardsTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(!host.asked.contains("tail"), "a board in a tab that is not shown read its room")
 
-        hosting.rootView = SwarmNativeBoardView(store: store, isActive: true)
+        hosting.rootView = SwarmNativeBoardView(store: store, isActive: true, onOpenPost: { _ in })
         var seen: [String] = []
         for _ in 0..<100 {
             window.layoutIfNeeded()
@@ -258,7 +258,7 @@ struct SwarmCardsTests {
         #expect(seen.contains { $0.contains("MARKER-BOARD-POST") }, "the shown board lists the post: \(seen)")
 
         let reads = host.asked.count
-        hosting.rootView = SwarmNativeBoardView(store: store, isActive: false)
+        hosting.rootView = SwarmNativeBoardView(store: store, isActive: false, onOpenPost: { _ in })
         try await Task.sleep(for: .milliseconds(6_000))
         #expect(host.asked.count == reads, "the board kept reading after the tab was left")
     }
@@ -274,7 +274,7 @@ struct SwarmCardsTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: true))
+        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: true, onOpenPost: { _ in }))
         window.rootViewController = hosting
         window.makeKeyAndVisible()
         defer { window.isHidden = true }

@@ -27,8 +27,8 @@ struct SwarmUnifiedBoardRow: Sendable, Equatable {
     }
 }
 
-/// Off-main-actor Markdown parsing and row memoization for any `SwarmSource`
-/// keyed by `SwarmPostID` (reusing `ChatSwarmBlockCache`).
+/// Off-main-actor Markdown parsing and row memoization keyed by `SwarmPostID`
+/// (reusing `ChatSwarmBlockCache`).
 @MainActor
 @Observable
 final class SwarmBoardListModel {
@@ -87,18 +87,11 @@ final class SwarmBoardListModel {
             lastScopeKey = key
             scopeGeneration &+= 1
         }
-        var deduped: [SwarmPost] = []
-        deduped.reserveCapacity(posts.count)
-        var seen: Set<SwarmPostID> = []
-        for post in posts where seen.insert(post.id).inserted {
-            deduped.append(post)
-        }
-
         var items: [ChatSwarmListItem<SwarmPostID, SwarmUnifiedBoardRow>] = []
-        items.reserveCapacity(deduped.count)
-        let lastIndex = deduped.count - 1
+        items.reserveCapacity(posts.count)
+        let lastIndex = posts.count - 1
 
-        for (index, post) in deduped.enumerated() {
+        for (index, post) in posts.enumerated() {
             let cited = post.resolvedCitations(in: knownIDs)
             let opensDetail = post.isLongPost || post.isBrief || !cited.isEmpty
             let showsChannel = post.channel != nil && post.channel != defaultChannel
@@ -472,7 +465,7 @@ struct SwarmPostDirectoryRow: View {
 }
 
 /// Full Markdown reader for a single `SwarmPost`, with resolvable citation pills,
-/// optional author jump, copy feedback, and sequential prev/next paging.
+/// copy feedback, and sequential prev/next paging.
 struct SwarmPostDetailReader: View {
     let scopeID: String
     let posts: [SwarmPost]
@@ -481,7 +474,6 @@ struct SwarmPostDetailReader: View {
     let initialID: SwarmPostID
     var defaultChannel: String? = "main"
     var accessibilityPrefix = "swarms.board.post.detail"
-    var onOpenAuthor: ((String) -> Void)? = nil
 
     @State private var currentID: SwarmPostID
     @State private var copyCount = 0
@@ -493,8 +485,7 @@ struct SwarmPostDetailReader: View {
         boardModel: SwarmBoardListModel,
         initialID: SwarmPostID,
         defaultChannel: String? = "main",
-        accessibilityPrefix: String = "swarms.board.post.detail",
-        onOpenAuthor: ((String) -> Void)? = nil
+        accessibilityPrefix: String = "swarms.board.post.detail"
     ) {
         self.scopeID = scopeID
         self.posts = posts
@@ -503,7 +494,6 @@ struct SwarmPostDetailReader: View {
         self.initialID = initialID
         self.defaultChannel = defaultChannel
         self.accessibilityPrefix = accessibilityPrefix
-        self.onOpenAuthor = onOpenAuthor
         _currentID = State(initialValue: initialID)
     }
 
@@ -607,29 +597,10 @@ struct SwarmPostDetailReader: View {
         return ChatSheetSection {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let onOpenAuthor {
-                        Button {
-                            onOpenAuthor(post.author)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(verbatim: "@\(post.author)")
-                                    .font(.callout.weight(.semibold))
-                                    .foregroundStyle(.tint)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.tint)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .buttonStyle(.plain)
+                    Text(verbatim: "@\(post.author)")
+                        .font(.callout.weight(.semibold))
                         .lineLimit(1)
                         .layoutPriority(1)
-                    } else {
-                        Text(verbatim: "@\(post.author)")
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                    }
 
                     if !routeParts.isEmpty {
                         Text(verbatim: routeParts.joined(separator: " · "))
@@ -801,6 +772,14 @@ struct SwarmRoomComposerBar: View {
         selectedRecipient == "all" ? "all" : "@\(selectedRecipient)"
     }
 
+    static func isRecipientAvailable(_ target: String, in recipients: [String]) -> Bool {
+        target == "all" || recipients.contains(target)
+    }
+
+    private var isRecipientAvailable: Bool {
+        Self.isRecipientAvailable(selectedRecipient, in: recipients)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let sendError {
@@ -814,6 +793,17 @@ struct SwarmRoomComposerBar: View {
                 .foregroundStyle(.errorInk)
                 .lineLimit(3)
                 .accessibilityIdentifier("swarms.composer.error")
+            } else if !isRecipientAvailable {
+                Label {
+                    Text("@\(selectedRecipient) is no longer in this room. Pick a recipient before sending.")
+                } icon: {
+                    Image(systemName: "person.slash")
+                        .accessibilityHidden(true)
+                }
+                .font(.caption)
+                .foregroundStyle(.errorInk)
+                .lineLimit(2)
+                .accessibilityIdentifier("swarms.composer.unavailableRecipient")
             } else if let sentNotice {
                 Text(verbatim: sentNotice)
                     .font(.caption)
@@ -922,11 +912,6 @@ struct SwarmRoomComposerBar: View {
         .overlay(alignment: .top) { Divider() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("swarms.composer")
-        .onChange(of: recipients) { _, available in
-            if selectedRecipient != "all", !available.contains(selectedRecipient) {
-                selectedRecipient = "all"
-            }
-        }
         .task(id: sentNotice) {
             guard sentNotice != nil else { return }
             try? await Task.sleep(for: .seconds(2))
@@ -936,12 +921,12 @@ struct SwarmRoomComposerBar: View {
     }
 
     private var canSend: Bool {
-        !isSending && !trimmedDraft.isEmpty
+        !isSending && !trimmedDraft.isEmpty && isRecipientAvailable
     }
 
     private func submit() async {
         let message = trimmedDraft
-        guard !isSending, !message.isEmpty else { return }
+        guard !isSending, !message.isEmpty, isRecipientAvailable else { return }
         let targetWire = wireRecipient
         let targetLabel = recipientLabel
         isSending = true

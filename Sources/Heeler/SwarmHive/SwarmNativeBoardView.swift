@@ -9,10 +9,9 @@ struct SwarmNativeBoardView: View {
     let store: SwarmHiveStore
     /// Whether the tab is on screen: the board reads its room only while it is.
     let isActive: Bool
-    /// Optional hook when embedded in `SwarmsTabView`'s `NavigationStack`; when nil,
-    /// the board presents the post detail reader in its own sheet.
-    var onOpenPost: ((SwarmPostID) -> Void)? = nil
-    /// Optional callback notifying the host container when the board is viewing a pushed detail.
+    /// Opens the post detail reader in the host container's `NavigationStack`.
+    let onOpenPost: (SwarmPostID) -> Void
+    /// Optional callback notifying the host container to launch the terminal board.
     var onOpenTerminal: (() -> Void)? = nil
 
     @State private var boardModel = SwarmBoardListModel()
@@ -20,7 +19,6 @@ struct SwarmNativeBoardView: View {
     @State private var highlightedID: SwarmPostID?
     @State private var scrollRequest: ChatSwarmScrollRequest<SwarmPostID>?
     @State private var scrollNonce = 0
-    @State private var sheetPostID: SwarmPostID?
 
     private var scopeID: String {
         switch store.source {
@@ -128,25 +126,6 @@ struct SwarmNativeBoardView: View {
             try? await Task.sleep(for: .seconds(1.6))
             guard !Task.isCancelled else { return }
             if highlightedID == id { highlightedID = nil }
-        }
-        .sheet(item: $sheetPostID) { postID in
-            NavigationStack {
-                SwarmPostDetailReader(
-                    scopeID: scopeID,
-                    posts: filteredPosts.contains(where: { $0.id == postID }) ? filteredPosts : store.board.posts,
-                    allKnownIDs: store.board.knownIDs,
-                    boardModel: boardModel,
-                    initialID: postID,
-                    defaultChannel: nil,
-                    accessibilityPrefix: "swarms.board.post.detail"
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { sheetPostID = nil }
-                    }
-                }
-            }
-            .presentationDetents([.large, .fraction(0.75)])
         }
     }
 
@@ -265,11 +244,7 @@ struct SwarmNativeBoardView: View {
     }
 
     private func openPost(_ id: SwarmPostID) {
-        if let onOpenPost {
-            onOpenPost(id)
-        } else {
-            sheetPostID = id
-        }
+        onOpenPost(id)
     }
 
     private func keepFresh() async {
@@ -287,8 +262,4 @@ struct SwarmNativeBoardView: View {
             await store.refresh()
         }
     }
-}
-
-extension SwarmPostID: Identifiable {
-    var id: Self { self }
 }

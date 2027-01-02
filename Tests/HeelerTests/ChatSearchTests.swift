@@ -262,6 +262,76 @@ struct ChatSearchTests {
         #expect(!ChatFindEngine.mayContainASCII(query: "definitelymissing", in: jsonData))
     }
 
+    @Test func crossTranscriptSearchIgnoresStaleAndPartiallyMalformedSidecars() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "heeler-search-delta-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let hostID = UUID()
+        let key = ChatCacheKey(hostID: hostID, herdrSession: "", program: .claude, conversationID: "00000000-0000-4000-8000-0000000000cc")
+        let hostDir = root.appending(path: "v1/\(hostID.uuidString.lowercased())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: hostDir, withIntermediateDirectories: true)
+
+        let baseSavedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let baseDoc = ChatCacheDocument(
+            key: key, adapterRevision: 1, transcriptPath: "/var/empty/c.jsonl", head: Data("c".utf8),
+            coverageStart: 0, coverageEnd: 100, reachedStart: true, title: "BaseTitle",
+            entries: [makeEntry("c1", offset: 10, .user(ChatUserMessage(text: "BaseMarkerOnly")))],
+            savedAt: baseSavedAt)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let baseURL = hostDir.appending(path: "\(key.storageName).json")
+        let sidecarURL = hostDir.appending(path: "\(key.storageName).delta.ndjson")
+        try encoder.encode(baseDoc).write(to: baseURL)
+
+        let service = CrossTranscriptSearchService(cacheRoot: root)
+
+        // 1. Stale sidecar with matching key & entry count but wrong baseLastEntryID / coverageEnd.
+        let staleLine: [String: Any] = [
+            "formatVersion": ChatCacheDocument.currentFormatVersion,
+            "key": try JSONSerialization.jsonObject(with: encoder.encode(key)),
+            "baseEntryCount": 1,
+            "baseLastEntryID": "wrong-id",
+            "baseCoverageEnd": 999,
+            "baseSavedAt": baseSavedAt.timeIntervalSince1970,
+            "dropLastCount": 0,
+            "appendedEntries": try JSONSerialization.jsonObject(with: encoder.encode([
+                makeEntry("c2", offset: 110, .assistant(ChatAssistantMessage(text: "StaleDeltaNeedle")))
+            ])),
+            "coverageEnd": 200,
+            "savedAt": baseSavedAt.addingTimeInterval(10).timeIntervalSince1970,
+            "title": "StaleTitle",
+        ]
+        try (JSONSerialization.data(withJSONObject: staleLine) + Data("\n".utf8)).write(to: sidecarURL)
+        let staleHit = await service.search(query: "StaleDeltaNeedle")
+        #expect(staleHit.hits.isEmpty, "stale sidecar with mismatched baseLastEntryID/baseCoverageEnd must be ignored")
+        let baseStillFound = await service.search(query: "BaseMarkerOnly")
+        #expect(baseStillFound.hits.count == 1)
+
+        // 2. Valid first line followed by malformed second line must discard ALL sidecar edits atomically.
+        let validLine: [String: Any] = [
+            "formatVersion": ChatCacheDocument.currentFormatVersion,
+            "key": try JSONSerialization.jsonObject(with: encoder.encode(key)),
+            "baseEntryCount": 1,
+            "baseLastEntryID": "c1",
+            "baseCoverageEnd": 100,
+            "baseSavedAt": baseSavedAt.timeIntervalSince1970,
+            "dropLastCount": 0,
+            "appendedEntries": try JSONSerialization.jsonObject(with: encoder.encode([
+                makeEntry("c2", offset: 110, .assistant(ChatAssistantMessage(text: "PartialLineOneNeedle")))
+            ])),
+            "coverageEnd": 200,
+            "savedAt": baseSavedAt.addingTimeInterval(10).timeIntervalSince1970,
+            "title": "UpdatedTitle",
+        ]
+        let combined = try JSONSerialization.data(withJSONObject: validLine) + Data("\n{not valid json\n".utf8)
+        try combined.write(to: sidecarURL)
+        let partialHit = await service.search(query: "PartialLineOneNeedle")
+        #expect(partialHit.hits.isEmpty, "malformed later delta line must discard earlier sidecar lines")
+        let unchangedBase = await service.search(query: "BaseMarkerOnly")
+        #expect(unchangedBase.hits.count == 1)
+    }
+
     @Test func crossTranscriptSearchHonorsTaskCancellation() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "heeler-search-cancel-\(UUID().uuidString)", directoryHint: .isDirectory)

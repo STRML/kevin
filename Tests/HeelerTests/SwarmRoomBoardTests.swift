@@ -1,5 +1,6 @@
 import Foundation
 import HeelerSSH
+import Synchronization
 import Testing
 
 @testable import Heeler
@@ -137,12 +138,12 @@ struct SwarmRoomBoardTests {
         #expect(store.tailLimit == 100)
         #expect(store.canLoadOlderPosts)
 
-        state.failNext = true
+        state.setFailNext(true)
         let failedAdded = await store.loadOlderPosts()
         #expect(failedAdded == 0)
         #expect(store.tailLimit == 100, "failed expansion must restore previous tail limit")
 
-        state.failNext = false
+        state.setFailNext(false)
         let added = await store.loadOlderPosts()
         #expect(added == 40)
         #expect(store.tailLimit == 200)
@@ -159,41 +160,50 @@ struct SwarmRoomBoardTests {
         #expect(!store.canPost)
         await store.refreshBoard()
         #expect(store.board.posts.count == 1)
-        #expect(rig.commands.contains { $0.contains("--archive='alpha:1798848300000'") })
+        #expect(rig.recordedCommands.contains { $0.contains("--archive='alpha:1798848300000'") })
 
-        let content = await MainActor.run { SwarmContent(roomStore: store) }
-        #expect(!content.capabilities.contains(.posting))
-        #expect(!content.capabilities.contains(.liveTail))
-        #expect(content.capabilities.contains(.olderPosts))
-
+        let countBefore = rig.recordedCommands.count
         await #expect(throws: SwarmRoomsError.roomUnavailable) {
             try await store.sendMessage(recipients: "all", body: "blocked")
         }
+        #expect(rig.recordedCommands.count == countBefore, "archived room send must issue zero commands")
     }
 
     @MainActor
-    @Test func roomStoreBroadcastsAndTargetsSpecificMembersOverRoomsClient() async throws {
+    @Test func roomStoreBroadcastsAndTargetsSpecificMembersAndRejectsBlankRecipient() async throws {
         let rig = ArchiveRig()
         let store = SwarmHiveStore(source: .live(room: "alpha"), client: { rig.client })
 
+        await #expect(throws: SwarmRoomsError.invalidPost) {
+            try await store.sendMessage(recipients: "   ", body: "must not broadcast")
+        }
+        #expect(rig.recordedCommands.isEmpty, "blank recipient must send nothing")
+
         try await store.sendMessage(recipients: "@all", body: "hello room")
         try await store.sendMessage(recipients: "@worker", body: "check status")
-        #expect(rig.commands.contains { $0.contains("--to='all'") })
-        #expect(rig.commands.contains { $0.contains("--to='@worker'") })
+        #expect(rig.recordedCommands.contains { $0.contains("--to='all'") })
+        #expect(rig.recordedCommands.contains { $0.contains("--to='@worker'") })
+
+        #expect(SwarmRoomComposerBar.isRecipientAvailable("all", in: ["all"]))
+        #expect(SwarmRoomComposerBar.isRecipientAvailable("worker", in: ["all", "worker"]))
+        #expect(!SwarmRoomComposerBar.isRecipientAvailable("worker", in: ["all"]), "dropped member must not implicitly fall back to @all")
     }
 
-    private final class ExpansionRig: @unchecked Sendable {
+    private final class ExpansionRig: Sendable {
         let initial: String
         let expanded: String
-        var failNext = false
+        private let failNext = Mutex(false)
         init(initial: String, expanded: String) {
             self.initial = initial
             self.expanded = expanded
         }
+        func setFailNext(_ value: Bool) {
+            failNext.withLock { $0 = value }
+        }
         var client: SwarmRoomsClient {
             SwarmRoomsClient(
                 execute: { command, _, _ in
-                    if self.failNext {
+                    if self.failNext.withLock({ $0 }) {
                         return SSHExecResult(stdout: Data(), stderr: Data(), exitStatus: 1, reachedEOF: true)
                     }
                     let body = command.contains("-n 200") ? self.expanded : self.initial
@@ -203,13 +213,15 @@ struct SwarmRoomBoardTests {
         }
     }
 
-    private final class ArchiveRig: @unchecked Sendable {
-        private let lock = NSLock()
-        private(set) var commands: [String] = []
+    private final class ArchiveRig: Sendable {
+        private let commands = Mutex<[String]>([])
+        var recordedCommands: [String] {
+            commands.withLock { $0 }
+        }
         var client: SwarmRoomsClient {
             SwarmRoomsClient(
                 execute: { command, _, _ in
-                    self.lock.withLock { self.commands.append(command) }
+                    self.commands.withLock { $0.append(command) }
                     if command.contains("--json rooms") {
                         return SSHExecResult(
                             stdout: Data(#"[{"room":"alpha","title":"Alpha","present":1,"messages":1}]"#.utf8),
