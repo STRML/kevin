@@ -378,8 +378,9 @@ actor ChatRowBuilder {
             inlineDiffs = ChatRow.computeInlineDiffs(for: builtContent)
             minimumLines = ChatRow.computeMinimumLines(for: builtContent)
             userDisplayedBytes = ChatRow.computeUserDisplayedBytes(for: builtContent, markedText: markedText)
-            markdown = preparesMarkdown
-                ? Self.payloads(for: blocks, newSince: existing?.blocks ?? []) : [:]
+            let prepared = existing?.row.drawsNativeMarkdown == true ? existing?.blocks ?? [] : []
+            markdown = preparesMarkdown && ChatRow.drawsNativeMarkdown(builtContent, htmlPaths: htmlPaths)
+                ? Self.payloads(for: blocks, newSince: prepared) : [:]
         }
         let builtRow = ChatRow(
             id: id,

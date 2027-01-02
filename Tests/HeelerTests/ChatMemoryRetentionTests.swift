@@ -399,39 +399,35 @@ struct ChatMemoryRetentionTests {
     @Test func markdownRenderCacheSurvivesHiddenChatCleanupAndClearsOnMemoryWarning() {
         let bounded = ChatMarkdownRenderCache(maximumEntries: 3, observesMemoryWarning: false)
         let font = Font.body
-        let codeFont = Font.footnote.monospaced()
-        let tint = Color.blue
-        _ = bounded.renderedText(AttributedString("`one`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
-        _ = bounded.renderedText(AttributedString("`two`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
-        _ = bounded.renderedText(AttributedString("`three`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        func render(_ text: String, opensImages: Bool = false) {
+            _ = bounded.renderedText(AttributedString(text), in: font, opensImages: opensImages)
+        }
+        render("one")
+        render("two")
+        render("three")
         // Touch `one` so `two` becomes least recently used.
-        _ = bounded.renderedText(AttributedString("`one`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
-        _ = bounded.renderedText(AttributedString("`four`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        render("one")
+        render("four")
         #expect(bounded.count == 3)
 
         bounded.removeAll()
         #expect(bounded.count == 0)
+        render("one")
+        render("one", opensImages: true)
+        #expect(bounded.count == 2)
+        render(String(repeating: "a", count: ChatMarkdownRenderCache.maximumCachedCharacters + 1))
+        #expect(bounded.count == 2)
 
         ChatMarkdownRenderCache.shared.removeAll()
         for index in 0..<(ChatMarkdownRenderCache.defaultMaximumEntries + 25) {
-            _ = ChatMarkdownView.text(
-                AttributedString("Paragraph `code_\(index)` **bold**"),
-                in: font,
-                opensImages: false,
-                inlineCode: codeFont,
-                tint: tint)
+            _ = ChatMarkdownView.text(AttributedString("Message \(index)"), in: font, opensImages: true)
         }
         #expect(ChatMarkdownRenderCache.shared.count == ChatMarkdownRenderCache.defaultMaximumEntries)
 
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         #expect(ChatMarkdownRenderCache.shared.count == 0)
 
-        _ = ChatMarkdownView.text(
-            AttributedString("Reloaded `snippet`"),
-            in: font,
-            opensImages: false,
-            inlineCode: codeFont,
-            tint: tint)
+        _ = ChatMarkdownView.text(AttributedString("Reloaded"), in: font, opensImages: true)
         #expect(ChatMarkdownRenderCache.shared.count == 1)
 
         let controller = ChatTimelineController(actions: ChatTimelineActions())

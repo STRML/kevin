@@ -1148,13 +1148,21 @@ struct ChatMarkdownTests {
         #expect(swiftUIStyled.runs.contains { ($0.baselineOffset ?? 0) < 0 })
 
         let mixedCodeAndMath = try #require(ChatMarkdown.blocks(from: "Run `bench` in $O(N^2)$ time.").first)
-        let swiftUIReading = ChatMarkdownView.readingText(
-            mixedCodeAndMath.content,
-            font: .body,
-            code: .body.monospaced(),
-            tint: .accentColor,
-            opensImages: false)
-        #expect(swiftUIReading.runs.contains { ($0.baselineOffset ?? 0) > 0 })
+        let mixed = fonts.attributedString(
+            runs: ChatMarkdownBlockPayload.runs(of: mixedCodeAndMath.content),
+            plainText: mixedCodeAndMath.text,
+            hasAnyInlineIntent: mixedCodeAndMath.hasAnyInlineIntent,
+            baseFont: fonts.body,
+            baseColor: .label)
+        var raised = ""
+        var tinted = ""
+        mixed.enumerateAttributes(in: NSRange(location: 0, length: mixed.length)) { attributes, range, _ in
+            let text = (mixed.string as NSString).substring(with: range)
+            if let offset = attributes[.baselineOffset] as? CGFloat, offset > 0 { raised += text }
+            if attributes[.backgroundColor] != nil { tinted += text }
+        }
+        #expect(raised == "2")
+        #expect(tinted == "bench")
     }
 
     @Test("LaTeX math leaves currency, shell variables, escaped brackets, and code untouched")
@@ -1556,6 +1564,23 @@ struct ChatMarkdownDocumentAccessibilityTests {
         #expect(last.accessibilityFrameInContainerSpace.maxX > 360)
     }
 
+    @Test func aTablesCellsSitOnTheirRowsPastAnEmptyOne() throws {
+        let document = document(ChatMarkdown.blocks(from: """
+            | A | B |
+            | --- | --- |
+            | 1 | 2 |
+            |  |  |
+            | 3 | 4 |
+            """))
+        let cells = texts(document)
+        #expect(cells.map(\.accessibilityLabel) == ["A, 1", "B, 2", "A, 3", "B, 4"])
+        let frames = cells.map(\.accessibilityFrameInContainerSpace)
+        try #require(frames.count == 4)
+        #expect(frames[0].minY > 0 && frames[0].minY == frames[1].minY)
+        #expect(frames[2].minY > frames[0].maxY && frames[2].minY == frames[3].minY)
+        #expect(abs(frames[3].maxY - document.bounds.height) <= 1)
+    }
+
     /// VoiceOver loses its place when the element it is on goes away.
     @Test func aStreamedTokenKeepsTheElementsAboveIt() throws {
         let settled = ChatMarkdown.blocks(from: Self.source)
@@ -1589,18 +1614,5 @@ struct ChatMarkdownDocumentAccessibilityTests {
             "Title", "A paragraph with a link in it.", "Open task", "Done task", "Plain item", "Quoted text", "let value = 1",
         ])
         #expect(document.copyText(at: CGPoint(x: 10, y: document.bounds.maxY + 50)) == nil)
-    }
-
-    @Test func aLongPressOffersToCopyOnlyWhereNothingElseDoes() {
-        let document = ChatMarkdownDocumentUIView()
-        func offers() -> Bool {
-            document.interactions.contains { $0 is UIEditMenuInteraction }
-                && document.gestureRecognizers?.contains { $0 is UILongPressGestureRecognizer } == true
-        }
-        #expect(!offers())
-        document.offersCopy = true
-        #expect(offers())
-        document.offersCopy = false
-        #expect(!offers())
     }
 }

@@ -116,28 +116,20 @@ struct ChatBoundedLRUCache<Key: Hashable, Value> {
     }
 }
 
-/// Strictly bounded LRU cache of rendered Markdown / code `AttributedString`s on
-/// `@MainActor`, avoiding repeated run-walking and inline-code wrapping across
-/// UIKit cell measurement and configuration while staying capped and purging on
-/// memory pressure or chat disappear.
+/// Strictly bounded LRU caches on `@MainActor` of the styled text of message
+/// bubbles and of the blocks the native document draws, so neither is built
+/// again between measuring a cell and configuring it. Emptied on memory
+/// pressure.
 @MainActor
 final class ChatMarkdownRenderCache {
     static let shared = ChatMarkdownRenderCache()
     static let defaultMaximumEntries = 200
     static let maximumCachedCharacters = 24 * 1_024
 
-    enum SourceKey: Hashable {
-        case block(UInt64)
-        case content(AttributedString)
-    }
-
-    struct Key: Hashable {
-        let source: SourceKey
+    private struct Key: Hashable {
+        let content: AttributedString
         let font: Font
-        let inlineCode: Font?
-        let tint: Color
         let opensImages: Bool
-        let enablesFileLinks: Bool
     }
 
     private var entries: ChatBoundedLRUCache<Key, AttributedString>
@@ -215,57 +207,15 @@ final class ChatMarkdownRenderCache {
         removeAll()
     }
 
-    func renderedText(
-        _ content: AttributedString,
-        in font: Font,
-        opensImages: Bool,
-        enablesFileLinks: Bool = false,
-        inlineCode: Font? = nil,
-        tint: Color = Color(uiColor: .link),
-        blockID: UInt64? = nil
-    ) -> AttributedString {
-        guard blockID != nil || content.characters.count <= Self.maximumCachedCharacters else {
-            return computeText(
-                content, in: font, opensImages: opensImages,
-                enablesFileLinks: enablesFileLinks, inlineCode: inlineCode, tint: tint)
+    func renderedText(_ content: AttributedString, in font: Font, opensImages: Bool) -> AttributedString {
+        guard content.characters.count <= Self.maximumCachedCharacters else {
+            return ChatMarkdownView.styled(content, in: font, opensImages: opensImages)
         }
-        let key = Key(
-            source: blockID.map(SourceKey.block) ?? .content(content),
-            font: font,
-            inlineCode: inlineCode,
-            tint: tint,
-            opensImages: opensImages,
-            enablesFileLinks: enablesFileLinks)
-        if let hit = touchAndRead(key) { return hit }
-        let rendered = computeText(
-            content, in: font, opensImages: opensImages,
-            enablesFileLinks: enablesFileLinks, inlineCode: inlineCode, tint: tint)
-        insert(rendered, for: key)
+        let key = Key(content: content, font: font, opensImages: opensImages)
+        if let hit = entries.value(for: key) { return hit }
+        let rendered = ChatMarkdownView.styled(content, in: font, opensImages: opensImages)
+        entries.insert(rendered, for: key)
         return rendered
-    }
-
-    private func computeText(
-        _ content: AttributedString,
-        in font: Font,
-        opensImages: Bool,
-        enablesFileLinks: Bool,
-        inlineCode: Font?,
-        tint: Color
-    ) -> AttributedString {
-        let base = enablesFileLinks ? ChatFileLink.enabling(in: content, enabled: true) : content
-        if let inlineCode {
-            return ChatMarkdownView.readingText(
-                base, font: font, code: inlineCode, tint: tint, opensImages: opensImages)
-        }
-        return ChatMarkdownView.styled(base, in: font, opensImages: opensImages)
-    }
-
-    private func touchAndRead(_ key: Key) -> AttributedString? {
-        entries.value(for: key)
-    }
-
-    private func insert(_ value: AttributedString, for key: Key) {
-        entries.insert(value, for: key)
     }
 }
 
@@ -461,43 +411,6 @@ struct ChatMarkdownView: View {
         return displayed
     }
 
-    nonisolated static func readingText(_ content: AttributedString, font: Font, code: Font, tint: Color,
-                                        opensImages: Bool) -> AttributedString {
-        guard content.runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) else {
-            return styled(content, in: font, opensImages: opensImages)
-        }
-        var result = AttributedString()
-        for run in content.runs {
-            var intent = run.inlinePresentationIntent ?? []
-            let isCode = intent.contains(.code)
-            let isStrong = intent.contains(.stronglyEmphasized)
-            var piece = AttributedString(content[run.range])
-            if isCode {
-                piece = AttributedString(wrappingInlineCode(String(piece.characters)), attributes: run.attributes)
-                piece.font = isStrong ? code.weight(.bold) : code
-                intent.remove(.code)
-            } else if isStrong {
-                piece.font = font.weight(.bold)
-            }
-            if let script = run[ChatMathScriptAttribute.self] {
-                let baseScriptFont: Font = isCode ? Font.caption2.monospaced() : Font.caption2
-                piece.font = isStrong ? baseScriptFont.weight(.bold) : baseScriptFont
-                piece.baselineOffset = script == .superscript ? 5 : -3
-            }
-            intent.remove(.stronglyEmphasized)
-            piece.inlinePresentationIntent = intent.isEmpty ? nil : intent
-            if opensImages, let path = run[ChatImageLink.PathAttribute.self] {
-                piece.link = ChatImageLink.url(for: path, title: run[ChatImageLink.TitleAttribute.self])
-            }
-            if isCode && piece.link == nil {
-                piece.foregroundColor = tint
-                piece.backgroundColor = ChatVisualStyle.inlineCodeBackground
-            }
-            result.append(piece)
-        }
-        return result
-    }
-
     /// A code block's content as its box draws it: as written, and where
     /// Chat can open images, each line that is a path to one a link in the
     /// tint color. The line keeps the block's face and gets no photo
@@ -517,14 +430,10 @@ struct ChatMarkdownView: View {
     /// The content as a text block draws it in `font`: `styled`, with a
     /// photo symbol before each path that opens an image, so the link reads
     /// as a picture rather than as code or a web page.
-    static func text(_ content: AttributedString, in font: Font, opensImages: Bool, inlineCode: Font? = nil,
-                     tint: Color = Color(uiColor: .link), enablesFileLinks: Bool = false,
-                     blockID: UInt64? = nil) -> Text {
+    static func text(_ content: AttributedString, in font: Font, opensImages: Bool) -> Text {
         let span = PerfTrace.begin("chat.markdown.text")
         defer { PerfTrace.end(span) }
-        let styled = ChatMarkdownRenderCache.shared.renderedText(
-            content, in: font, opensImages: opensImages, enablesFileLinks: enablesFileLinks,
-            inlineCode: inlineCode, tint: tint, blockID: blockID)
+        let styled = ChatMarkdownRenderCache.shared.renderedText(content, in: font, opensImages: opensImages)
         guard opensImages, styled.runs.contains(where: { $0[ChatImageLink.PathAttribute.self] != nil }) else {
             return Text(styled)
         }
@@ -4742,12 +4651,16 @@ final class ChatMarkdownDocumentUIView: UIView {
     ) -> [UIAccessibilityElement] {
         guard let table = block.table, !table.columns.isEmpty else { return [] }
         let columnWidth = totalWidth / CGFloat(table.columns.count)
+        var bottom = origin.y
+        let tops = rowHeights.map { (height: CGFloat) -> CGFloat in
+            defer { bottom += height }
+            return bottom
+        }
         return ChatMarkdownSpeech.rows(of: table).flatMap { $0 }.map { cell in
             element(
                 in: container, label: cell.label,
                 frame: CGRect(
-                    x: origin.x + CGFloat(cell.column) * columnWidth,
-                    y: origin.y + rowHeights.prefix(cell.row).reduce(0, +),
+                    x: origin.x + CGFloat(cell.column) * columnWidth, y: tops[cell.row],
                     width: columnWidth, height: rowHeights[cell.row]),
                 traits: .staticText,
                 links: ChatMarkdownSpeech.links(

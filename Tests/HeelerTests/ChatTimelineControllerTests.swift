@@ -175,15 +175,42 @@ struct ChatRowBuilderTests {
         #expect(Array(second.precomputedMarkdown.keys) == [changed.renderID])
     }
 
-    @Test func aFullBuildPreparesOnlyTheRowsTheListOpensOn() async {
-        let entries = (0..<40).map { index in
+    /// A plan and an answer with a page card are hosted, and prepare their own blocks.
+    @Test func aFullBuildPreparesOnlyTheNativeRowsTheListOpensOn() async {
+        var entries = (0..<40).map { index in
             ChatEntry(
                 id: ChatEntryID("a\(index)"), sourceOffset: UInt64(index),
                 content: .assistant(ChatAssistantMessage(text: "Answer `\(index)`.")))
         }
+        entries[38].content = .plan(ChatPlan(text: "Step `one`.", status: .succeeded))
+        entries[39].content = .assistant(ChatAssistantMessage(text: "See [page](/var/empty/page.html)."))
         let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: entries))
         let prepared = rows.indices.filter { !rows[$0].precomputedMarkdown.isEmpty }
-        #expect(prepared == Array(32..<40))
+        #expect(prepared == Array(32..<38))
+        #expect(rows[39].precomputedHTMLPaths == ["/var/empty/page.html"])
+    }
+
+    /// The blocks an answer keeps were not prepared while a page card had it hosted.
+    @Test func anAnswerThatLosesItsPageCardPreparesEveryBlock() async throws {
+        let builder = ChatRowBuilder()
+        func row(_ text: String, _ revision: Int) async throws -> ChatRow {
+            let entry = ChatEntry(
+                id: ChatEntryID("a"), sourceOffset: 0, content: .assistant(ChatAssistantMessage(text: text)))
+            let rows = await builder.rows(for: ChatTimelineInput(entries: [entry], entriesRevision: revision))
+            return try #require(rows.first)
+        }
+        let hosted = try await row("Kept `code`.\n\n[page](/var/empty/page.html)", 1)
+        #expect(!hosted.drawsNativeMarkdown)
+        #expect(hosted.precomputedMarkdown.isEmpty)
+
+        let native = try await row("Kept `code`.\n\nNo page.", 2)
+        guard case .assistant(_, let before) = hosted.content, case .assistant(_, let after) = native.content else {
+            Issue.record("expected assistant rows")
+            return
+        }
+        #expect(after.first?.renderID == before.first?.renderID)
+        #expect(native.drawsNativeMarkdown)
+        #expect(Set(native.precomputedMarkdown.keys) == Set(after.map(\.renderID)))
     }
 
     @Test func aRowWhoseSpacingChangesIsANewRevision() async {

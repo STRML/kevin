@@ -216,9 +216,11 @@ struct ChatRow: Identifiable, Sendable {
 
     /// Whether the row's cell is pure UIKit (`ChatMarkdownRowContentView`)
     /// rather than hosted SwiftUI: an answer with no page cards under it.
-    var drawsNativeMarkdown: Bool {
+    var drawsNativeMarkdown: Bool { Self.drawsNativeMarkdown(content, htmlPaths: precomputedHTMLPaths) }
+
+    static func drawsNativeMarkdown(_ content: Content, htmlPaths: [String]) -> Bool {
         guard case .assistant = content else { return false }
-        return precomputedHTMLPaths.isEmpty
+        return htmlPaths.isEmpty
     }
 
     var seed: ChatRowSeed {

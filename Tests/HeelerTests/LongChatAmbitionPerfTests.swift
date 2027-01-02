@@ -376,38 +376,36 @@ struct LongChatAmbitionPerfTests {
         func measureHeight(
             blocks: [ChatMarkdownBlock],
             width: CGFloat,
-            readsAsOne: Bool,
             size: DynamicTypeSize = .large,
             reading: ChatReadingStyle = .proportional
         ) -> CGFloat {
             let root = ChatMarkdownView(blocks: blocks)
                 .fixedSize(horizontal: false, vertical: true)
-                .environment(\.chatMarkdownReadsAsOne, readsAsOne)
+                .environment(\.chatMarkdownReadsAsOne, true)
                 .environment(\.dynamicTypeSize, size)
                 .environment(\.chatReadingStyle, reading)
             let host = UIHostingController(rootView: root)
             return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
 
-        let nativeLarge = measureHeight(blocks: blocks, width: 358, readsAsOne: true, size: .large)
+        let nativeLarge = measureHeight(blocks: blocks, width: 358, size: .large)
         #expect(nativeLarge > 300)
-        #expect(measureHeight(blocks: blocks, width: 358, readsAsOne: false, size: .large) == nativeLarge)
 
         // Narrower width wraps taller; larger Dynamic Type grows substantially.
-        let nativeNarrow = measureHeight(blocks: blocks, width: 260, readsAsOne: true, size: .large)
+        let nativeNarrow = measureHeight(blocks: blocks, width: 260, size: .large)
         #expect(nativeNarrow > nativeLarge)
-        let nativeAX2 = measureHeight(blocks: blocks, width: 358, readsAsOne: true, size: .accessibility2)
+        let nativeAX2 = measureHeight(blocks: blocks, width: 358, size: .accessibility2)
         #expect(nativeAX2 > nativeLarge * 1.25)
 
         // All reading styles lay out cleanly.
         for reading in [ChatReadingStyle.inherited, .proportional, .terminal(.menlo, points: 11)] {
-            let h = measureHeight(blocks: blocks, width: 358, readsAsOne: true, reading: reading)
+            let h = measureHeight(blocks: blocks, width: 358, reading: reading)
             #expect(h > 250)
         }
 
         // Mixed document with a web link uses segmented coalescing cleanly.
         let linkedBlocks = ChatMarkdown.blocks(from: "Intro paragraph.\n\nSee [docs](https://example.com) here.\n\nClosing paragraph.")
-        let linkedHeight = measureHeight(blocks: linkedBlocks, width: 358, readsAsOne: true)
+        let linkedHeight = measureHeight(blocks: linkedBlocks, width: 358)
         #expect(linkedHeight > 40)
 
         // Verify the mounted native view exposes the code-block copy control and copies raw code.
