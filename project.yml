@@ -79,6 +79,8 @@ targets:
       - Sources/HeelerActivityCore
       # Usage formats and the widgets' snapshot (shared with HeelerWidgets).
       - Sources/HeelerUsageCore
+      # Navigation-only AppIntents and privacy-safe widget snapshots (shared with HeelerWidgets).
+      - Sources/HeelerIntentsCore
       # Widget views double-included so Xcode can host their #Preview gallery
       # in the app target (plain previews are unsupported inside app-extension
       # targets), and app tests can render the Usage widgets; the @main
@@ -357,6 +359,8 @@ targets:
       - Sources/HeelerNotificationCore
       # Usage formats and the snapshot the app writes for the Usage widgets.
       - Sources/HeelerUsageCore
+      # Navigation-only AppIntents and privacy-safe widget snapshots.
+      - Sources/HeelerIntentsCore
       - Sources/Heeler/Support/Base64URL.swift
       - Sources/Heeler/Transport/SecretStore.swift
       # For AgentStatus; Foundation-only by construction (JSONValue is the
