@@ -143,7 +143,6 @@ for (const [name, request, decode] of [
     client.socket.pause();
     const { stdout } = host.loops[0];
 
-    // Bytes deflate cannot shrink, so every mode fills the socket.
     const sent = [];
     let sentBytes = 0;
     const chunk = () => {

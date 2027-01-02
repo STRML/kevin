@@ -62,7 +62,6 @@ struct FastEdgeTransportTests {
         let host = Self.host(Self.twoRoutes)
         let machine = HostMachine.Connection(host)
         let leases = HostRouteLeases()
-        // The last connection took route 0, so the race opens there.
         _ = await leases.hold(0, for: machine) { false }
         let edge = EdgeServer { _ = await leases.hold(1, for: machine) { true } }
 
@@ -180,7 +179,6 @@ struct FastEdgeTransportTests {
         let paired = FastEdgePeer(port: 2, serverPublicKey: Self.peer.serverPublicKey)
         #expect(try await breaker.attempt(paired, for: "a") { 2 } == 2)
 
-        // An answer clears the count: the next failure waits the shortest time.
         try await fail()
         clock.withLock { $0 += FastEdgeBreaker.shortest }
         #expect(try await breaker.attempt(Self.peer, for: "a") { 3 } == 3)

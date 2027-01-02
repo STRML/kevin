@@ -1,7 +1,5 @@
-// Live Activity updates for cmux panes (ADR 0070): a listener for the follower.
-// cmux writes no seen marks, so Done is the same for every device and clears as
-// the notifier's does: its notice read or cleared, the user active at the
-// unlocked Mac, a new turn, or the pane gone.
+// Live Activity updates for cmux panes. Done is the same for every device, since
+// cmux writes no seen marks (ADR 0070 says what clears it).
 
 import { basename, join } from "node:path";
 
@@ -63,7 +61,6 @@ export function cmuxLiveActivityListener({ directory, log = () => {}, hostName =
     buildSnapshotView: (inventory, turns) => snapshotView(inventory, turns, { named: includesText(directory) }),
   });
 
-  // A listener that throws would end the follower's look.
   const guarded = (body) => (report) => {
     try {
       body(report);

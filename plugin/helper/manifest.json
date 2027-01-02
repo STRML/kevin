@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/activity.js",
-      "sha256": "17ff1cebf515a6ccd7f8894acb862f3c1bd9cac8840826b77b60d280c41be1ff"
+      "sha256": "0b48cc7c9d0189283155caad922bdde100bfb07f49c2ba09f3361d0bf2257367"
     },
     {
       "path": "cmux/agy-prompt.js",
@@ -123,7 +123,7 @@
     },
     {
       "path": "kevind/noise-edge.js",
-      "sha256": "81fe5feec4ea7eb33092342e47d7595d358f730798876abccb397ca0abe6ae9e"
+      "sha256": "d6e58ad307560c4b4e9919e030d1d2fe7aaddf42d9902aa44fe2171f57bf7885"
     },
     {
       "path": "kevind/noise-ik.js",

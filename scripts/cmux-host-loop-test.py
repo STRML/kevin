@@ -2713,7 +2713,6 @@ class ReplacedExecTests(unittest.TestCase):
                 attachment.last_grid_size = (60, 33)
                 self.assertTrue(loop.viewport(dict(take, take=False))["clamped"], "the app is told to stop asking")
 
-                # Held for a while, it is worth pressing again.
                 loop.promote_mobile_size_policy(ONE, attachment, state, {"columns": 80, "rows": 33}, clock[0])
                 clock[0] += self.namespace["CONVERGED_FOR"]
                 self.assertEqual(self.flap(loop, attachment, state, clock, 200), budget)

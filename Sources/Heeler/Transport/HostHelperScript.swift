@@ -90,9 +90,7 @@ struct HostHelperScript: Sendable, Equatable {
         case refreshRexSocket(socketPath: String)
     }
 
-    /// What registers the Helper, as a script stops and starts it.
     enum Service: Sendable, Equatable {
-        /// The user unit's file.
         case systemd(unit: String)
         case launchd(uid: String, propertyList: String)
 
@@ -104,7 +102,6 @@ struct HostHelperScript: Sendable, Equatable {
         }
     }
 
-    /// How far a `promote` got, in order.
     enum PromotePhase: String, Sendable {
         case stop
         case swap
@@ -559,8 +556,6 @@ struct HostHelperScript: Sendable, Equatable {
     static let busyLine = "busy"
     static let recordRemovedLine = "record-removed"
 
-    /// The phases of `Step.promote`. Nothing it replaces is deleted before the new
-    /// Helper has stayed up, and `__h_retire` is the one point where that settles.
     private static func promote(
         staging: String, app: String, service: Service, serviceFile: String, nonce: String
     ) -> [String] {
@@ -582,8 +577,6 @@ struct HostHelperScript: Sendable, Equatable {
             serviceFile + (serviceFile.hasSuffix("\n") ? "" : "\n") + delimiter,
             "  mv -f -- \"$__h_file\(temporarySuffix)\(nonce)\" \"$__h_file\"",
             "}",
-            // Reads a second apart. A Helper that dies at start never shows one
-            // process id in five of them.
             "__h_stays_up() {",
             "  __h_seen=; __h_held=0",
             "  for __h_read in 1 2 3 4 5 6 7 8 9 10 11 12; do",
@@ -624,9 +617,8 @@ struct HostHelperScript: Sendable, Equatable {
             "  __h_said=$__h_why",
             "  return \"$__h_failed\"",
             "}",
-            // bash 3.2 keeps what it could not write to a connection that has gone,
-            // and puts it into the next file or `$(...)`. So nothing is written
-            // before all of it has settled.
+            // bash 3.2 puts what a dropped connection refused into the next file or
+            // `$(...)`, so nothing is printed before all of it has settled.
             "__h_promote; __h_failed=$?",
             "printf 'at %s\\n' \"$__h_at\"",
             "[ -z \"$__h_end\" ] || printf '%s\\n' \"$__h_end\"",
@@ -635,10 +627,8 @@ struct HostHelperScript: Sendable, Equatable {
         ]
     }
 
-    /// What `promote` and whatever finds its remains share: `__h_undo` puts back all
-    /// that `rollback/` holds from wherever a `promote`, or an earlier undo, stopped,
-    /// and `__h_recover` runs it for one that can no longer be running. An undo
-    /// that could not finish leaves the folder for the next one.
+    /// `__h_undo` puts back what `rollback/` holds from wherever a `promote`, or an
+    /// earlier undo, stopped. `__h_recover` runs it once neither can be running.
     private static func rollback(directory: String, service: Service, nonce: String) -> [String] {
         let owner = "\"$__h_back/owner-\(nonce)\""
         let retired = "\"$__h_dir/\(appFolderName).old-\(nonce)\""
@@ -649,9 +639,8 @@ struct HostHelperScript: Sendable, Equatable {
             "__h_file=\(quote(service.file))",
         ] + serviceFunctions(service) + [
             updateFinishingFunction,
-            // One rename settles it: an old `app` is anyone's to clear.
+            // The commit point: any read may clear an old `app`.
             "__h_retire() { mv -- \"$__h_back\" \(retired) && rm -rf -- \(retired); }",
-            // Of a backup this exec made and has moved nothing into yet.
             "__h_drop() { [ ! -e \(owner) ] || __h_retire; }",
             "__h_undo() {",
             "  __h_stop || return",
@@ -665,8 +654,7 @@ struct HostHelperScript: Sendable, Equatable {
             "  __h_start; __h_started=$?",
             "  __h_retire && return \"$__h_started\"",
             "}",
-            // The owner is named before its age is read, so of two that find the
-            // same remains only one renames it.
+            // Named before its age is read, so only one of two readers renames it.
             "__h_recover() {",
             "  [ -e \"$__h_back\" ] || return 0",
             "  for __h_owner in \"$__h_back\"/owner-*; do :; done",
@@ -679,15 +667,12 @@ struct HostHelperScript: Sendable, Equatable {
         ]
     }
 
-    /// True while a rollback folder is recent enough to be a running `promote`'s.
-    /// A failed `find` counts as one.
+    /// A failed `find` counts as an update still running.
     private static let updateFinishingFunction =
         "__h_update_finishing() { [ -e \"$__h_dir/\(rollbackFolderName)\" ] || return 1; "
         + "__h_recent=$(find \"$__h_dir/\(rollbackFolderName)\" -maxdepth 0 -mmin -\(rollbackMinutes) -print) || return 0; "
         + "[ -n \"$__h_recent\" ]; }"
 
-    /// `__h_stop` and `__h_start`, which leave what they were told in `__h_said`, and
-    /// `__h_pid`, which prints the running process's id.
     private static func serviceFunctions(_ service: Service) -> [String] {
         let hearing = { (command: String) in "  __h_said=$(\(command) 2>&1) || return" }
         switch service {

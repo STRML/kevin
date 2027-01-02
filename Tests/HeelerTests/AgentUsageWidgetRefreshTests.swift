@@ -407,7 +407,6 @@ struct AgentUsageWidgetRefreshTests {
         host.serverKind = .rex
         host.rexSocket = RexSocket(path: RexChatRig.socket)
 
-        // This scripted connection carries no Helper, which the read says.
         #expect(await Self.backgroundRead(connector).read(host, true) == .unsupportedPlatform)
         #expect(connector.dials.withLock { $0 } == ["rex"])
         #expect(await rex.log.last == "close")

@@ -29,7 +29,6 @@ import {
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -228,14 +227,9 @@ function writeLoopCache(cacheDir, scriptHash, compressedBase64) {
   mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
   const current = `cmux_loop_${scriptHash}.py`;
   atomicWritePrivate(join(cacheDir, current), program);
-  // Best-effort cleanup of older cached versions.
   for (const name of readdirSync(cacheDir)) {
     if (!name.startsWith("cmux_loop_") || !name.endsWith(".py") || name === current) continue;
-    try {
-      unlinkSync(join(cacheDir, name));
-    } catch {
-      // Another connection removed it first.
-    }
+    rmSync(join(cacheDir, name), { force: true });
   }
 }
 
@@ -590,7 +584,6 @@ export function startFastEdgeServer({
           receive(frame);
         }
       } catch (error) {
-        // Nothing is logged for a peer that never proved its key.
         if (stage !== "handshake") log(`fast-edge connection dropped: ${error?.code ?? error}`);
         socket.destroy();
       }

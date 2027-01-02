@@ -316,7 +316,6 @@ struct HostHelperInstaller: Sendable {
                 String(localized: "Creating the log")))
         }
         if plan.replacesHelper {
-            // The Helper in place runs on until all that travels is on the Host.
             try await writeAll(pendingWrites)
             try await promote(plan, bundle: bundle, serviceFile: serviceFile)
         } else {
