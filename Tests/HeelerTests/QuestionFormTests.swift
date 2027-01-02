@@ -504,6 +504,35 @@ struct QuestionFormTests {
         #expect(await tui.state == .submitted)
     }
 
+    /// The Host refused the first page's keys, and the user answered that page
+    /// in the terminal: the form has nothing of its own to go on from.
+    @Test func aFormWhoseKeysNeverWentDoesNotGoOnFromTheNextPage() async throws {
+        let tui = FakeQuestionTUI(.codex, Self.codexQuestions)
+        let store = BlockedCardStore(
+            program: .codex,
+            io: BlockedScreenIO(
+                readScreen: { await tui.read() }, sendKeys: { await tui.send($0) }, paste: { await tui.paste($0) },
+                typeWhileShowing: { _, _ in throw HerdrCoreChatTyping.Refusal(message: "busy") }),
+            clock: ManualClock().clock)
+        store.update(transcript: ChatTranscript(entries: [], pendingRequests: [Self.codexRequest]))
+        store.update(activity: .blocked)
+        await store.refresh()
+        let card = try Self.shownCard(store)
+        var draft = try #require(store.formDraft(for: card))
+        draft.choose(0)
+        draft.choose(1)
+        await store.submit(draft, shownCard: card)
+        #expect(await tui.keys.isEmpty)
+        #expect(store.formDraft(for: try Self.shownCard(store)) == draft)
+
+        await tui.send(["2"])
+        await store.refresh()
+
+        let next = try Self.shownCard(store)
+        #expect(next.request?.callID == "call_q")
+        #expect(store.formDraft(for: next) == nil)
+    }
+
     @Test func copyingAQuestionTakesItsOptionsAlong() throws {
         let question = ChatQuestion(
             header: "Size", text: "Which size?",

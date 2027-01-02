@@ -95,7 +95,7 @@ struct GenericDialogCard: View {
             }
             // Without options to press, the keys are the way through.
             if numbers.isEmpty || showsKeys {
-                BlockedKeyPad(store: store, isCompact: isCompactLayout)
+                BlockedKeyPad(store: store, dialog: excerpt.fingerprint, isCompact: isCompactLayout)
             }
             // A step that stopped part way gives its reason as both.
             BlockedCardFooter(
@@ -112,7 +112,7 @@ struct GenericDialogCard: View {
                         label: "\(number). \(excerpt.numbered[number] ?? "")",
                         isCompact: isCompactLayout
                     ) {
-                        Task { await store.press(number: number) }
+                        Task { await store.press(number: number, on: excerpt.fingerprint) }
                     }
                     .divided(index > 0)
                 }
@@ -245,12 +245,14 @@ private struct BlockedRequestSummary: View {
 /// The keys for a prompt Heeler can't read: the tools dock's Agent page.
 struct BlockedKeyPad: View {
     let store: BlockedCardStore
+    /// The one the card around the pad shows.
+    let dialog: DialogFingerprint
     var isCompact = false
 
     var body: some View {
         AgentQuickKeyPad(isEnabled: store.progress != .acting && !store.isDisarmed, insets: EdgeInsets()) { key in
             guard let name = key.herdrKeyName else { return }
-            Task { await store.sendKeys([name]) }
+            Task { await store.sendKeys([name], on: dialog) }
         }
         .frame(height: isCompact ? 96 : 124)
     }

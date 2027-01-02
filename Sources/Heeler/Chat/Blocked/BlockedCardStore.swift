@@ -153,7 +153,7 @@ struct BlockedCard: Equatable, Sendable {
     /// Whether an answer tapped on this card still answers `current`: the
     /// same dialog, about the same call where this card showed one.
     func isStillShown(by current: BlockedCard) -> Bool {
-        dialog.fingerprint.matches(current.dialog.fingerprint) && asksAbout(current.request)
+        dialog.fingerprint == current.dialog.fingerprint && asksAbout(current.request)
     }
 
     func asksAbout(_ current: ChatPendingRequest?) -> Bool {
@@ -1353,13 +1353,13 @@ final class BlockedCardStore {
     }
 
     /// Starts the disarmed time over whenever what the user could tap
-    /// changes, and holds it while nothing shows, so a slow read never
-    /// spends it before the card is there.
+    /// changes, and holds it while no dialog shows, so a slow or failing read
+    /// never spends it before the card is there.
     private func rearmAfterJump() {
         guard isDisarmed else { return }
         rearming?.cancel()
         rearming = nil
-        guard isVisible, !isSuspended, content != .none || headsUp != nil else { return }
+        guard isVisible, !isSuspended, shownFingerprint != nil || headsUp != nil else { return }
         let clock = clock
         let pause = timing.jumpDisarm
         rearming = Task { [weak self] in
@@ -1651,10 +1651,10 @@ final class BlockedCardStore {
                 }
                 return
             }
-            if draft != nil { heldForm?.wasSubmitted = true }
             guard
                 case .sent(let turned) = await send(
-                    plan.steps, to: page.fingerprint, stopReason: stopped, turnedReason: answered)
+                    plan.steps, to: page.fingerprint, stopReason: stopped, turnedReason: answered,
+                    onWrite: { [self] in if draft != nil { heldForm?.wasSubmitted = true } })
             else {
                 AppLog.event(
                     .warn, .dialog, "Question form stopped on page send",
@@ -1709,9 +1709,13 @@ final class BlockedCardStore {
         if shownCard != nil { jumpAfterAnswer(took: took, in: conversation) }
     }
 
-    /// The generic card's option button.
-    func press(number: Int) async {
-        guard takesAnswers, case .generic(let shown) = content else { return }
+    /// The generic card's option button, on the card that shows `tapped`.
+    func press(number: Int, on tapped: DialogFingerprint? = nil) async {
+        guard takesAnswers else { return }
+        guard case .generic(let shown) = content, tapped == nil || tapped == shown.fingerprint else {
+            notice = Self.changedMessage
+            return
+        }
         let program = program
         let requests = pendingRequests
         var answerKind: BlockedAnswerKind = .unknown
@@ -1739,11 +1743,15 @@ final class BlockedCardStore {
 
     /// The key pad: keys the user picks, sent as they are, then a fresh read.
     /// Without options to press they answer the dialog, so they go only while
-    /// the screen still shows the card's.
-    func sendKeys(_ keys: [String]) async {
+    /// the screen still shows the card's, `tapped`.
+    func sendKeys(_ keys: [String], on tapped: DialogFingerprint? = nil) async {
         guard progress != .acting, !isDisarmed else { return }
         guard let shownFingerprint else {
             notice = Self.unreadMessage
+            return
+        }
+        guard tapped == nil || tapped == shownFingerprint else {
+            notice = Self.changedMessage
             return
         }
         if checksCmuxClaude, !isVisible || isSuspended || activity == .working { return }
@@ -1752,7 +1760,7 @@ final class BlockedCardStore {
         var refusal: String?
         var didSend = false
         do {
-            try await type(.keys(keys), over: shownFingerprint, readsFirst: true)
+            try await type(.keys(keys), over: shownFingerprint, isFirst: true, readsFirst: true)
             didSend = true
         } catch let error as HerdrCoreChatTyping.Refusal {
             refusal = error.message
@@ -2233,22 +2241,30 @@ final class BlockedCardStore {
     ///   failed on a screen with no dialog Heeler reads: the keys took, and
     ///   the next page is one it can't read. Another dialog it reads keeps
     ///   `stopReason`.
+    /// - Parameter onWrite: Called once a step may have reached the program.
     private func send(
         _ steps: [DialogStep], to fingerprint: DialogFingerprint,
-        stopReason: String = BlockedCardStore.stoppedMessage, turnedReason: String? = nil
+        stopReason: String = BlockedCardStore.stoppedMessage, turnedReason: String? = nil,
+        onWrite: () -> Void = {}
     ) async -> StepsOutcome {
         let receipt = delivery
         var checked: DialogObservation?
+        var mayHaveWritten = false
+        func noteWrite() {
+            mayHaveWritten = true
+            receipt?.mayHaveWritten = true
+            onWrite()
+        }
         for step in steps {
             do {
                 switch step {
                 case .keys(let keys):
-                    try await type(.keys(keys), over: fingerprint)
-                    receipt?.mayHaveWritten = true
+                    try await type(.keys(keys), over: fingerprint, isFirst: !mayHaveWritten)
+                    noteWrite()
                     checked = nil
                 case .paste(let text):
-                    try await type(.paste(text), over: fingerprint)
-                    receipt?.mayHaveWritten = true
+                    try await type(.paste(text), over: fingerprint, isFirst: !mayHaveWritten)
+                    noteWrite()
                     checked = nil
                 case .expect(let expectation):
                     let fence = delivery?.lastWrite
@@ -2283,7 +2299,7 @@ final class BlockedCardStore {
                 // A rejected screen check and a local queue refusal sent none of this step.
                 // An earlier successful step or an ambiguous transport error still needs a receipt.
                 if !(error is HerdrCoreChatTyping.Refusal || error is TerminalAttachInputError) {
-                    receipt?.mayHaveWritten = true
+                    noteWrite()
                 }
                 if program.pinsComposerToSession { unconfirmedFingerprint = fingerprint }
                 if actingRexCard != nil, !(error is HerdrCoreChatTyping.Refusal) {
@@ -2297,11 +2313,12 @@ final class BlockedCardStore {
         return .sent(checked)
     }
 
-    /// Types over the dialog with `fingerprint`. `readsFirst` checks a fresh
-    /// screen also where the Host's write doesn't, for a caller that has
-    /// read none since the tap.
+    /// Types over the dialog with `fingerprint`. The first input since the tap
+    /// (`isFirst`) needs an equal one; its own keys can then change the lines
+    /// a read shows. `readsFirst` checks a fresh screen also where the Host's
+    /// write doesn't, for a caller that has read none since the tap.
     private func type(
-        _ typing: BlockedScreenIO.Typing, over fingerprint: DialogFingerprint, readsFirst: Bool = false
+        _ typing: BlockedScreenIO.Typing, over fingerprint: DialogFingerprint, isFirst: Bool, readsFirst: Bool = false
     ) async throws {
         let receipt = delivery
         // Evidence received while a checked write still owns its lane can predate dispatch.
@@ -2326,7 +2343,7 @@ final class BlockedCardStore {
                       dialog.focus.inputText == expectedFocus.inputText,
                       !checksCmux || dialog.focus == expectedFocus else { return false }
             }
-            return parsed.fingerprint?.matches(fingerprint) == true
+            return isFirst ? parsed.fingerprint == fingerprint : parsed.fingerprint?.matches(fingerprint) == true
         }
         if program.pinsComposerToSession {
             guard let card = actingDroidCard else { throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage) }
