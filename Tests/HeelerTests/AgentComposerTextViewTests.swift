@@ -54,11 +54,13 @@ struct ComposerHardwareReturnTests {
             hasMarkedText: press.hasMarkedText) == press.sends)
     }
 
-    @Test func midDraftAndSelectedRangeImageItemProviderPastesStageWithoutMutatingDraft() {
+    @Test func midDraftAndSelectedRangeImageItemProviderPastesStageDirectlyWithoutMutatingDraft() {
         let view = AgentComposerUITextView()
         view.text = "Hello world from Kevin"
-        var pasteCount = 0
-        view.onPasteImage = { pasteCount += 1 }
+        var clipboardFallbackCount = 0
+        var directMediaCounts: [Int] = []
+        view.onPasteImage = { clipboardFallbackCount += 1 }
+        view.onPasteMedia = { attachments in directMediaCounts.append(attachments.count) }
 
         let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { ctx in
             UIColor.systemGreen.setFill()
@@ -73,7 +75,8 @@ struct ComposerHardwareReturnTests {
             #expect(view.text == "Hello world from Kevin")
             #expect(view.selectedRange == selection)
         }
-        #expect(pasteCount == 4)
+        #expect(directMediaCounts == [1, 1, 1, 1])
+        #expect(clipboardFallbackCount == 0)
     }
 
     @Test func textItemProviderDoesNotTriggerImagePasteHandler() {

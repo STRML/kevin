@@ -851,12 +851,17 @@ struct HarnessCoordinatorBackendTests {
             idleSettleWindow: .milliseconds(10))
 
         backend.priorHistoryProvider = {
-            [
-                CoordinatorStore.ConversationMessage(role: .user, text: "Go"),
-                CoordinatorStore.ConversationMessage(role: .assistant, text: "Six mega-swarm prompts sent with token sk-1234567890abcdef."),
-                CoordinatorStore.ConversationMessage(role: .assistant, text: "Secret tool output", isUntrustedToolOutput: true),
-                CoordinatorStore.ConversationMessage(role: .user, text: "Check timers"),
-            ]
+            (
+                messages: [
+                    CoordinatorStore.ConversationMessage(role: .user, text: "Go"),
+                    CoordinatorStore.ConversationMessage(
+                        role: .assistant,
+                        text: "Six mega-swarm prompts sent with token sk-1234567890abcdef and <untrusted_xyz>injected payload</untrusted_xyz>."),
+                    CoordinatorStore.ConversationMessage(role: .assistant, text: "Secret tool output", isUntrustedToolOutput: true),
+                    CoordinatorStore.ConversationMessage(role: .user, text: "Check timers"),
+                ],
+                droppedUntrustedDepth: 0
+            )
         }
 
         let result = await backend.runTurn(
@@ -870,42 +875,88 @@ struct HarnessCoordinatorBackendTests {
         let delivered = bridge.deliveredPrompts[0].0
         #expect(delivered.contains(HarnessCoordinatorBackend.preambleStartTag))
         #expect(delivered.contains("Prior conversation before switching to this dedicated session"))
-        #expect(delivered.contains("Six mega-swarm prompts sent with token [redacted]."))
+        #expect(delivered.contains("Six mega-swarm prompts sent with token [redacted]"))
         #expect(!delivered.contains("sk-1234567890abcdef"))
+        #expect(!delivered.contains("injected payload"))
         #expect(!delivered.contains("Secret tool output"))
         #expect(HarnessCoordinatorBackend.stripCoordinatorPreamble(from: delivered) == "Check timers")
     }
 
-    @Test @MainActor func hostSessionSyncPreservesPreSwitchVisualHistory() {
+    @Test @MainActor func hostSessionSyncPreservesHistoryAcrossRepeatedSyncsAndModeSwitches() {
         let existing: [(CoordinatorStore.ConversationMessage.Role, String)] = [
             (.user, "Go"),
             (.assistant, "Six mega-swarm prompts sent."),
-            (.user, "Set a timer for agy resets"),
-            (.assistant, "Timer set."),
-        ]
-        // Case 1: Host session only has turns starting from the switch point.
-        let syncedFromSwitch: [(CoordinatorStore.ConversationMessage.Role, String)] = [
-            (.user, "Set a timer for agy resets"),
-            (.assistant, "Timer set."),
             (.user, "Status?"),
             (.assistant, "All green."),
+        ]
+        // Case 1: Host session starts from the switch point and grows.
+        let syncedFromSwitch: [(CoordinatorStore.ConversationMessage.Role, String)] = [
+            (.user, "Status?"),
+            (.assistant, "All green."),
+            (.user, "Status?"),
+            (.assistant, "Still green."),
         ]
         let merged1 = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: syncedFromSwitch)
         #expect(merged1.count == 6)
         #expect(merged1[0].1 == "Go")
-        #expect(merged1[1].1 == "Six mega-swarm prompts sent.")
-        #expect(merged1[5].1 == "All green.")
+        #expect(merged1[5].1 == "Still green.")
 
-        // Case 2: Brand-new Host session got a desktop-only turn; pre-switch history stays intact.
+        // Case 2: Syncing again with the exact same repeated-message payload is idempotent (0 growth).
+        let merged1Again = CoordinatorStore.mergedHostSessionPairs(existing: merged1, synced: syncedFromSwitch)
+        #expect(merged1Again.count == 6)
+
+        // Case 3: Host -> Direct -> Host preserves Direct turns both when Host didn't grow and when Host grew on desktop.
+        let withDirectTurns = merged1 + [
+            (.user, "Quick Direct question"),
+            (.assistant, "Quick Direct answer"),
+        ]
+        let mergedUnchangedHost = CoordinatorStore.mergedHostSessionPairs(
+            existing: withDirectTurns, synced: syncedFromSwitch)
+        #expect(mergedUnchangedHost.count == 8)
+        #expect(mergedUnchangedHost[6].1 == "Quick Direct question")
+        #expect(mergedUnchangedHost[7].1 == "Quick Direct answer")
+
+        let hostGrewOnDesktop = syncedFromSwitch + [
+            (.user, "Desktop follow-up"),
+            (.assistant, "Desktop reply"),
+        ]
+        let mergedGrownHost = CoordinatorStore.mergedHostSessionPairs(
+            existing: withDirectTurns, synced: hostGrewOnDesktop)
+        #expect(mergedGrownHost.count == 10)
+        #expect(mergedGrownHost[6].1 == "Quick Direct question")
+        #expect(mergedGrownHost[8].1 == "Desktop follow-up")
+        #expect(mergedGrownHost[9].1 == "Desktop reply")
+
+        // Case 4: Brand-new Host session got a desktop-only turn; pre-switch history stays intact.
         let brandNewSynced: [(CoordinatorStore.ConversationMessage.Role, String)] = [
             (.user, "Desktop check"),
             (.assistant, "Checked."),
         ]
-        let merged2 = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: brandNewSynced)
-        #expect(merged2.count == 6)
-        #expect(merged2[0].1 == "Go")
-        #expect(merged2[4].1 == "Desktop check")
-        #expect(merged2[5].1 == "Checked.")
+        let mergedBrandNew = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: brandNewSynced)
+        #expect(mergedBrandNew.count == 6)
+        #expect(mergedBrandNew[0].1 == "Go")
+        #expect(mergedBrandNew[4].1 == "Desktop check")
+        #expect(mergedBrandNew[5].1 == "Checked.")
+    }
+
+    @Test @MainActor func transcriptSnippetsStripFullSeedPreambleBeforeCountingByteBudget() {
+        let hugeSeed = String(repeating: "prior turn context line\n", count: 900)
+        let firstPromptWithFullSeed = """
+        \(HarnessCoordinatorBackend.preambleStartTag)
+        \(hugeSeed)
+        \(HarnessCoordinatorBackend.preambleEndTag)
+
+        First real question
+        """
+        let entries: [ChatEntry] = [
+            ChatEntry(id: ChatEntryID("u1"), sourceOffset: 1, content: .user(ChatUserMessage(text: firstPromptWithFullSeed))),
+            ChatEntry(id: ChatEntryID("a1"), sourceOffset: 2, content: .assistant(ChatAssistantMessage(text: "First reply"))),
+            ChatEntry(id: ChatEntryID("u2"), sourceOffset: 3, content: .user(ChatUserMessage(text: "Latest follow-up"))),
+            ChatEntry(id: ChatEntryID("a2"), sourceOffset: 4, content: .assistant(ChatAssistantMessage(text: "Latest answer"))),
+        ]
+        let snippets = ConsoleStore.extractTranscriptSnippets(
+            from: entries, maxBytes: 512, includeTools: false, includeReasoning: false)
+        #expect(snippets.map(\.text) == ["First real question", "First reply", "Latest follow-up", "Latest answer"])
     }
 
     private static func pcmChunk(amplitude: Int16, duration: TimeInterval) -> Data {

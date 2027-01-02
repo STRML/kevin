@@ -17,10 +17,10 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     private var primedSessionIDs: Set<ConsoleAgent.ID> = []
     private var activeRunCancelled = false
     private var activePollTask: Task<Void, Never>?
-    /// Provides prior in-app Coordinator conversation turns so switching from
-    /// Direct Model (or starting a fresh Host session) seeds the new dedicated
-    /// session with redacted context on its first turn.
-    var priorHistoryProvider: (@MainActor () -> [CoordinatorStore.ConversationMessage])?
+    /// Provides prior in-app Coordinator conversation turns and untrusted depth
+    /// so switching from Direct Model (or starting a fresh Host session) seeds
+    /// the new dedicated session with redacted context on its first turn.
+    var priorHistoryProvider: (@MainActor () -> (messages: [CoordinatorStore.ConversationMessage], droppedUntrustedDepth: Int))?
 
     init(
         bridge: CoordinatorConsoleBridge,
@@ -214,8 +214,11 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
 
         // 3. Build prompt (with one-time Coordinator identity + prior history context on a brand-new session).
         let needsPreamble = freshlyLaunched || (!primedSessionIDs.contains(sessionID) && baselineCount == 0)
-        let priorHistory: String? = if needsPreamble, let messages = priorHistoryProvider?() {
-            Self.renderPriorHistory(messages, excludingTrailingUserText: userText)
+        let priorHistory: String? = if needsPreamble, let state = priorHistoryProvider?() {
+            Self.renderPriorHistory(
+                state.messages,
+                excludingTrailingUserText: userText,
+                initialUntrustedDepth: state.droppedUntrustedDepth)
         } else {
             nil
         }
@@ -394,6 +397,7 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     static func renderPriorHistory(
         _ messages: [CoordinatorStore.ConversationMessage],
         excludingTrailingUserText userText: String,
+        initialUntrustedDepth: Int = 0,
         maxBytes: Int = maxSeededHistoryBytes
     ) -> String? {
         let trimmedCurrent = userText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -404,13 +408,14 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
         {
             slice = slice.dropLast()
         }
+        var untrustedRedactor = CoordinatorStore.UntrustedExportRedactor(initialDepth: initialUntrustedDepth)
         let rendered: [String] = slice.compactMap { message in
             guard message.role != .tool else { return nil }
             let raw: String
             if message.isUntrustedToolOutput {
                 raw = CoordinatorSafetyGate.redactedUntrustedOutput
             } else {
-                raw = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                raw = untrustedRedactor.redact(message.text).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard !raw.isEmpty else { return nil }
             let roleLabel = message.role == .user ? "User" : "Coordinator"

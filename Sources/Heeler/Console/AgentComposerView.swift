@@ -103,6 +103,10 @@ struct AgentComposerActions {
     let addImage: (() -> Void)?
     /// Stages the clipboard's image as Add Image would. Nil hides the entry.
     var pasteImage: (() -> Void)? = nil
+    /// Stages explicit media item providers handed to `paste(itemProviders:)`
+    /// (such as iPad drag-and-drop or Edit Menu item-provider pastes) without
+    /// reading `UIPasteboard.general`.
+    var pasteMedia: (([ClipboardAttachment]) -> Void)? = nil
     let addFile: (() -> Void)?
     let showAttachLinks: () -> Void
     let openTerminal: (() -> Void)?
@@ -741,7 +745,8 @@ struct AgentComposerView<InputReplacement: View>: View {
             onFirstResponderRequest: onFirstResponderRequest,
             onKeyboardHandoffSettled: onKeyboardHandoffSettled,
             onHardwareReturn: sendDraft,
-            onPasteImage: actions.pasteImage)
+            onPasteImage: actions.pasteImage,
+            onPasteMedia: actions.pasteMedia)
     }
 
     private func failureRow(
@@ -1339,6 +1344,7 @@ private struct ComposerEditorSlot: View {
     let onKeyboardHandoffSettled: (UUID) -> Void
     let onHardwareReturn: () -> Void
     let onPasteImage: (() -> Void)?
+    var onPasteMedia: (([ClipboardAttachment]) -> Void)? = nil
     @Environment(\.chatFonts) private var chatFonts
 
     var body: some View {
@@ -1351,7 +1357,8 @@ private struct ComposerEditorSlot: View {
                 keyboardHandoffID: keyboardHandoffID, isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
                 onFirstResponderRequest: onFirstResponderRequest, onKeyboardHandoffSettled: onKeyboardHandoffSettled,
                 onHardwareReturn: onHardwareReturn, onComposingChange: { store.setEditorComposing($0) },
-                onPasteImage: onPasteImage)
+                onPasteImage: onPasteImage,
+                onPasteMedia: onPasteMedia)
             if store.draft.isEmpty {
                 Text(placeholder)
                     .font(chatFonts.body)
@@ -1811,6 +1818,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
     let onComposingChange: (Bool) -> Void
     /// Paste Image, for a system paste of a clipboard holding an image and no text.
     var onPasteImage: (() -> Void)? = nil
+    var onPasteMedia: (([ClipboardAttachment]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onEdit: onEdit, onComposingChange: onComposingChange, isFocused: $isFocused)
@@ -1830,6 +1838,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         textView.onKeyboardHandoffSettled = onKeyboardHandoffSettled
         textView.onHardwareReturn = onHardwareReturn
         textView.onPasteImage = onPasteImage
+        textView.onPasteMedia = onPasteMedia
         return textView
     }
 
@@ -1877,6 +1886,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         textView.onKeyboardHandoffSettled = onKeyboardHandoffSettled
         textView.onHardwareReturn = onHardwareReturn
         textView.onPasteImage = onPasteImage
+        textView.onPasteMedia = onPasteMedia
         let shouldFocus = isFocused
         let focusChanged = coordinator.lastSwiftUIFocus != shouldFocus
         let handoffChanged =
@@ -2100,9 +2110,14 @@ final class AgentComposerUITextView: UITextView {
     var onPasteImage: (() -> Void)? {
         didSet { updatePasteConfiguration() }
     }
+    /// Stages media directly from `NSItemProvider`s handed to `paste(itemProviders:)`,
+    /// avoiding reading `UIPasteboard.general` on drag-and-drop or provider pastes.
+    var onPasteMedia: (([ClipboardAttachment]) -> Void)? {
+        didSet { updatePasteConfiguration() }
+    }
 
     private func updatePasteConfiguration() {
-        if onPasteImage != nil {
+        if onPasteImage != nil || onPasteMedia != nil {
             let config = UIPasteConfiguration(forAccepting: NSString.self)
             config.addTypeIdentifiers(forAccepting: UIImage.self)
             config.acceptableTypeIdentifiers += [UTType.movie.identifier, UTType.video.identifier]
@@ -2126,6 +2141,18 @@ final class AgentComposerUITextView: UITextView {
         return hasImage && !hasText
     }
 
+    private static func mediaAttachments(from itemProviders: [NSItemProvider]) -> [ClipboardAttachment] {
+        var attachments: [ClipboardAttachment] = []
+        for provider in itemProviders {
+            if let videoType = ClipboardAttachment.preferredVideoType(in: provider.registeredTypeIdentifiers) {
+                attachments.append(.file(ClipboardVideoSelection.fromItemProvider(provider, preferredType: videoType)))
+            } else if ClipboardImageSelection.providerHasImage(provider) {
+                attachments.append(.image(ClipboardImageSelection.fromItemProvider(provider)))
+            }
+        }
+        return attachments
+    }
+
     /// The keyboard's clipboard suggestion, the edit menu and ⌘V all send this.
     override func paste(_ sender: Any?) {
         if pastesAttachment, let onPasteImage {
@@ -2138,20 +2165,30 @@ final class AgentComposerUITextView: UITextView {
     /// When the caret is mid-draft or a word is selected, iOS's Edit Menu can
     /// route Paste through `UITextPasteConfigurationSupporting`. Inspect the
     /// passed `itemProviders` directly so text pastes still use UIKit's default
-    /// insertion while image/video pastes stage without erasing selected text.
+    /// insertion while image/video pastes stage without erasing selected text
+    /// or reading a stale clipboard on drag-and-drop.
     override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
-        if onPasteImage != nil, Self.itemProvidersCarryMediaOnly(itemProviders) {
+        if (onPasteMedia != nil || onPasteImage != nil), Self.itemProvidersCarryMediaOnly(itemProviders) {
             return true
         }
         return super.canPaste(itemProviders)
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
-        if let onPasteImage, Self.itemProvidersCarryMediaOnly(itemProviders) {
-            onPasteImage()
-        } else {
-            super.paste(itemProviders: itemProviders)
+        if Self.itemProvidersCarryMediaOnly(itemProviders) {
+            if let onPasteMedia {
+                let attachments = Self.mediaAttachments(from: itemProviders)
+                if !attachments.isEmpty {
+                    onPasteMedia(attachments)
+                    return
+                }
+            }
+            if let onPasteImage {
+                onPasteImage()
+                return
+            }
         }
+        super.paste(itemProviders: itemProviders)
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {

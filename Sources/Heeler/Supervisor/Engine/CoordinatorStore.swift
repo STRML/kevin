@@ -184,7 +184,8 @@ final class CoordinatorStore {
                 self?.updateSessionCardHighlight(highlight)
             }
             harness.priorHistoryProvider = { [weak self] in
-                self?.messages ?? []
+                guard let self else { return ([], 0) }
+                return (self.messages, self.droppedUntrustedDepth)
             }
         }
         if let persisted = memoryStore?.loadConversation(), !persisted.isEmpty {
@@ -1312,7 +1313,7 @@ final class CoordinatorStore {
     }
 
     @MainActor
-    private struct UntrustedExportRedactor {
+    struct UntrustedExportRedactor {
         private static let placeholder = CoordinatorSafetyGate.redactedUntrustedOutput
         private(set) var untrustedDepth = 0
 
@@ -1868,26 +1869,17 @@ final class CoordinatorStore {
     }
 
     /// Merges synced turns from a linked Host session onto existing visual history
-    /// without discarding pre-switch turns when moving into a fresh dedicated session.
+    /// without discarding pre-switch turns, duplicating repeated messages on re-sync,
+    /// or losing local Direct Model turns interleaved between Host runs.
     static func mergedHostSessionPairs(
         existing: [(ConversationMessage.Role, String)],
         synced: [(ConversationMessage.Role, String)]
     ) -> [(ConversationMessage.Role, String)] {
         guard !existing.isEmpty else { return synced }
         guard !synced.isEmpty else { return existing }
-        if pairsEqual(existing, synced) { return existing }
+        if containsContiguous(existing, subsequence: synced) { return existing }
 
-        // If the Host session's first message already appears inside `existing`
-        // (for example after switching from Direct Model and sending a first turn),
-        // keep everything before that boundary and replace the suffix with `synced`.
-        let firstSynced = synced[0]
-        if let boundary = existing.lastIndex(where: { $0.0 == firstSynced.0 && $0.1 == firstSynced.1 }) {
-            let prefix = Array(existing[..<boundary])
-            return prefix + synced
-        }
-
-        // If `synced` starts with an older prefix of `existing` (normal growth),
-        // check whether the tail of `existing` overlaps a prefix of `synced`.
+        // 1. Longest suffix of `existing` matching a prefix of `synced`.
         let maxOverlap = min(existing.count, synced.count)
         for overlap in stride(from: maxOverlap, through: 1, by: -1) {
             let existingTail = Array(existing.suffix(overlap))
@@ -1897,9 +1889,40 @@ final class CoordinatorStore {
             }
         }
 
-        // Brand-new Host session whose first turn was typed on desktop: keep the
-        // pre-switch conversation intact and append the new Host turns.
+        // 2. Host -> Direct -> Host where `synced` starts with an earlier block
+        //    already present in `existing` and then adds newer Host turns: keep
+        //    all local turns in `existing` and append only the unseen suffix.
+        for prefixLen in stride(from: maxOverlap, through: 1, by: -1) {
+            let syncedHead = Array(synced.prefix(prefixLen))
+            if containsContiguous(existing, subsequence: syncedHead) {
+                return existing + synced.dropFirst(prefixLen)
+            }
+        }
+
+        // 3. Brand-new Host session whose first turns were typed on desktop:
+        //    keep the pre-switch conversation intact and append the new turns.
         return existing + synced
+    }
+
+    private static func containsContiguous(
+        _ haystack: [(ConversationMessage.Role, String)],
+        subsequence needle: [(ConversationMessage.Role, String)]
+    ) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count else { return false }
+        let limit = haystack.count - needle.count
+        for start in 0...limit {
+            var matched = true
+            for offset in 0..<needle.count {
+                if haystack[start + offset].0 != needle[offset].0
+                    || haystack[start + offset].1 != needle[offset].1
+                {
+                    matched = false
+                    break
+                }
+            }
+            if matched { return true }
+        }
+        return false
     }
 
     private static func pairsEqual(

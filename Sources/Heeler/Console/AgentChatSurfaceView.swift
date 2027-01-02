@@ -2353,6 +2353,8 @@ struct AgentChatSurfaceView: View {
             addImage: offers.attachments && program != .amp ? { sharedModals.isSelectingPhoto = true } : nil,
             pasteImage: offers.attachments && program != .amp
                 ? { session.pasteClipboard() } : nil,
+            pasteMedia: offers.attachments && program != .amp
+                ? { session.pasteClipboard($0) } : nil,
             addFile: offers.attachments && program != .amp ? { sharedModals.isSelectingFile = true } : nil,
             showAttachLinks: {},
             openTerminal: canOpenTerminal

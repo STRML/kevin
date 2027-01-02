@@ -8325,7 +8325,7 @@ extension ConsoleStore {
         }
     }
 
-    private static func extractTranscriptSnippets(
+    static func extractTranscriptSnippets(
         from entries: [ChatEntry],
         maxBytes: Int,
         includeTools: Bool,
@@ -8333,11 +8333,11 @@ extension ConsoleStore {
     ) -> [CoordinatorTranscriptSnippet] {
         var snippets: [CoordinatorTranscriptSnippet] = []
         var usedBytes = 0
-        for entry in entries {
+        for entry in entries.reversed() {
             let (role, raw): (String, String)
             switch entry.content {
             case .user(let msg):
-                (role, raw) = ("user", msg.text)
+                (role, raw) = ("user", HarnessCoordinatorBackend.stripCoordinatorPreamble(from: msg.text))
             case .assistant(let msg):
                 (role, raw) = ("assistant", msg.text)
             case .reasoning(let r):
@@ -8368,7 +8368,7 @@ extension ConsoleStore {
             snippets.append(CoordinatorTranscriptSnippet(role: role, text: clipped))
             usedBytes += clipped.utf8.count
         }
-        return snippets
+        return snippets.reversed()
     }
 
     /// Convenience factory for the Report Bug sheet's store.
