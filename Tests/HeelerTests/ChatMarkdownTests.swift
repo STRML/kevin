@@ -1482,8 +1482,14 @@ struct ChatMarkdownDocumentAccessibilityTests {
         document.layoutIfNeeded()
     }
 
+    /// Everything read as text, in order, with the cells of a table that scrolls in its place.
     private func texts(_ document: ChatMarkdownDocumentUIView) -> [UIAccessibilityElement] {
-        (document.accessibilityElements ?? []).compactMap { $0 as? UIAccessibilityElement }
+        (document.accessibilityElements ?? []).flatMap { element -> [UIAccessibilityElement] in
+            if let grid = element as? ChatMarkdownTableGridUIView {
+                return grid.accessibilityElements as? [UIAccessibilityElement] ?? []
+            }
+            return (element as? UIAccessibilityElement).map { [$0] } ?? []
+        }
     }
 
     @Test func everyBlockIsReadOnItsOwnInOrder() throws {

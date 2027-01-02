@@ -748,7 +748,7 @@ struct ChatTextSettingsTests {
         let afterTextLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [assistant, user])
         let afterToolLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [tool, user])
         #expect(abs(afterTextLarge - afterToolLarge) <= 0.5)
-        #expect(afterTextLarge - afterText >= 5.5)
+        #expect(afterTextLarge - afterText >= 5.5, "\(afterTextLarge) pt at 160 %, \(afterText) pt at 100 %")
         // Comfortable keeps the builder's 24 whatever the row follows.
         let comfortableText = try await height(of: user.id, in: .comfortable, percent: 100, rows: [assistant, user])
         let comfortableTool = try await height(of: user.id, in: .comfortable, percent: 100, rows: [tool, user])

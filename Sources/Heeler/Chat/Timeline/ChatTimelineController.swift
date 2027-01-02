@@ -1524,7 +1524,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             shownRows = result.shownRows
             let paths = reconfigure.compactMap { shownIndexByID[$0].map { IndexPath(item: $0, section: 0) } }
             guard !paths.isEmpty else { return }
-            layout.invalidateEstimatedHeights(for: reconfigure)
+            layout.invalidateEstimatedHeights(for: withoutCells(reconfigure))
             PerfTrace.span("chat.apply.diff") {
                 collectionView.reconfigureItems(at: paths)
             }
@@ -1537,7 +1537,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             shownRows = result.shownRows
             let paths = reconfigure.compactMap { shownIndexByID[$0].map { IndexPath(item: $0, section: 0) } }
             if !paths.isEmpty {
-                layout.invalidateEstimatedHeights(for: reconfigure)
+                layout.invalidateEstimatedHeights(for: withoutCells(reconfigure))
                 PerfTrace.span("chat.apply.diff") { collectionView.reconfigureItems(at: paths) }
             }
         case .reload:
@@ -1553,7 +1553,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 return
             }
             PerfTrace.span("chat.apply.diff") {
-                layout.markReconfigured(reconfigure)
+                layout.markReconfigured(withoutCells(reconfigure))
                 collectionView.performBatchUpdates {
                     self.shownIDs = result.shownIDs
                     self.shownRows = result.shownRows
@@ -1584,6 +1584,15 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                     }
                 }
             }
+        }
+    }
+
+    /// The rows only an estimate can size. One on screen keeps its height until
+    /// its cell measures: guessing in between resizes it twice for one change.
+    private func withoutCells(_ ids: [ChatRowID]) -> [ChatRowID] {
+        ids.filter { id in
+            guard let index = shownIndexByID[id] else { return true }
+            return collectionView.cellForItem(at: IndexPath(item: index, section: 0)) == nil
         }
     }
 

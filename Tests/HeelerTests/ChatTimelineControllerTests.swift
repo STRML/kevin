@@ -298,29 +298,29 @@ struct ChatMarkdownRowTests {
             previewFile: { _, _ in })
     }
 
-    /// The cell's content on a window under `traits`, as the timeline sets them.
+    /// The timeline's cell holding `content`, on a window whose sides are partly unsafe, under `traits`.
     private func mounted(
         _ content: any UIContentConfiguration, width: CGFloat, traits: (UIViewController) -> Void
-    ) throws -> (UIView, UIWindow) {
+    ) throws -> (ChatHostingCell, UIWindow) {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let host = UIViewController()
         window.rootViewController = host
         window.isHidden = false
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 24, bottom: 0, right: 24)
         traits(host)
-        let view = content.makeContentView()
-        host.view.addSubview(view)
-        view.frame = CGRect(x: 0, y: 200, width: width, height: 100)
+        let cell = ChatHostingCell(frame: CGRect(x: 0, y: 200, width: width, height: 100))
+        cell.contentConfiguration = content
+        host.view.addSubview(cell)
         window.updateTraitsIfNeeded()
         window.layoutIfNeeded()
-        return (view, window)
+        return (cell, window)
     }
 
-    private func height(of view: UIView, width: CGFloat) -> CGFloat {
-        view.systemLayoutSizeFitting(
-            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
-            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-        ).height
+    private func height(of cell: ChatHostingCell) -> CGFloat {
+        let attributes = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        attributes.frame = cell.frame
+        return cell.preferredLayoutAttributesFitting(attributes).size.height
     }
 
     struct Shape: Sendable {
@@ -352,19 +352,24 @@ struct ChatMarkdownRowTests {
             let (swiftUI, swiftUIWindow) = try mounted(hosted, width: shape.width, traits: set)
             defer { swiftUIWindow.isHidden = true }
 
-            let expected = height(of: swiftUI, width: shape.width)
+            let expected = height(of: swiftUI)
+            let drawn = height(of: native)
             #expect(expected > 200)
-            #expect(abs(height(of: native, width: shape.width) - expected) <= 1, "\(reading) in \(shape)")
+            #expect(
+                abs(drawn - expected) <= 1,
+                "\(drawn) against \(expected), \(reading) in \(shape), sides \(native.safeAreaInsets)")
         }
     }
 
     @Test func aTextSizeChangeReachesARowAlreadyDrawn() throws {
-        let (view, window) = try mounted(
-            ChatMarkdownRowConfiguration(row: Self.row(), actions: Self.actions()), width: 390, traits: { _ in })
+        let (cell, window) = try mounted(
+            ChatMarkdownRowConfiguration(row: Self.row(), actions: Self.actions()), width: 390,
+            traits: { $0.traitOverrides.preferredContentSizeCategory = .large })
         defer { window.isHidden = true }
-        let before = height(of: view, width: 390)
+        let before = height(of: cell)
         window.rootViewController?.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
-        #expect(height(of: view, width: 390) > before * 1.3)
+        window.updateTraitsIfNeeded()
+        #expect(height(of: cell) > before * 1.3)
     }
 
     @Test func voiceOverReadsTheRowAsOneElementWithItsActions() throws {

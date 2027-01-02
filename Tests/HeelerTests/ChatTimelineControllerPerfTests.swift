@@ -204,7 +204,8 @@ struct ChatTimelineControllerPerfTests {
     }
 
     /// One answer growing by a few words or one line of code a tick, as the reader follows it and with the reader
-    /// scrolled up. Drawing is part of a tick: each one commits its transaction.
+    /// scrolled up. Drawing is part of a tick: each one commits its transaction. A tick builds no SwiftUI and resizes
+    /// the answer at most once. Hosting it in SwiftUI took 34 to 40 ms a tick where the ceiling below was set.
     @Test(arguments: StreamedAnswer.allCases, [true, false])
     func streamingAnAnswerTickByTick(_ answer: StreamedAnswer, following: Bool) async throws {
         let ticks = 60
@@ -266,5 +267,10 @@ struct ChatTimelineControllerPerfTests {
                 + "markdownBodies=\(counted["ChatMarkdownView.body", default: 0]) "
                 + "resizedRows=\(counted["chat.layout.resized-row", default: 0]) "
                 + "cachedBlocksAdded=\(ChatMarkdownRenderCache.shared.nativeBlockCount - cachedBefore)")
+        #expect(counted["chat.cell.configure", default: 0] == ticks)
+        #expect(counted["ChatRowView.body", default: 0] == 0)
+        #expect(counted["ChatMarkdownView.body", default: 0] == 0)
+        #expect(counted["chat.layout.resized-row", default: 0] <= ticks)
+        #expect(main[ticks / 2] < 25, "a tick took \(main[ticks / 2]) ms")
     }
 }
